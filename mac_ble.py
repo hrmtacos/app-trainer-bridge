@@ -92,12 +92,14 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
         else:
             print(f"Bluetooth state: {st} (waiting)")
 
+    @objc.python_method
     def _char(self, uuid16, props, value=None):
         perms = CB.CBAttributePermissionsReadable
         c = CB.CBMutableCharacteristic.alloc().initWithType_properties_value_permissions_(
             cbuuid(uuid16), props, nsdata(value) if value is not None else None, perms)
         return c
 
+    @objc.python_method
     def addServices(self):
         R, N = CB.CBCharacteristicPropertyRead, CB.CBCharacteristicPropertyNotify
         services = []
@@ -203,6 +205,7 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
                     f"subscriptions {subs} | {src}")
             print("\r" + line.ljust(120), end="", flush=True)
 
+    @objc.python_method
     def send(self, key, payload: bytes):
         ch = self.chars.get(key)
         if ch is None:
