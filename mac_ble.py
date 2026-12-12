@@ -30,7 +30,7 @@ from PyObjCTools import AppHelper
 import CoreBluetooth as CB
 
 from trainer_bridge import (RevCounter, cps_measurement, csc_measurement,
-                            hr_measurement)
+                            hr_measurement, ftms_indoor_bike_data)
 
 RELAY_PORT = 47800
 WHEEL_MM = 2096
@@ -57,13 +57,16 @@ class Live:
 
 class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDelegate")]):
 
-    def initWithLive_mode_hr_(self, live, mode, hr):
+    def initWithLive_mode_sensors_(self, live, mode, sensors):
         self = objc.super(Peripheral, self).init()
         if self is None:
             return None
         self.live = live
         self.mode = mode
-        self.want_hr = hr
+        self.sensors = sensors            # subset of power, speed, hr, ftms
+        self.want_hr = "hr" in sensors
+        self.sent = {}
+        self.dropped = {}
         self.chars = {}
         self.subs = {}
         self.pending = 0
@@ -93,8 +96,10 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
             print(f"Bluetooth state: {st} (waiting)")
 
     @objc.python_method
-    def _char(self, uuid16, props, value=None):
+    def _char(self, uuid16, props, value=None, writable=False):
         perms = CB.CBAttributePermissionsReadable
+        if writable:
+            perms = perms | CB.CBAttributePermissionsWriteable
         c = CB.CBMutableCharacteristic.alloc().initWithType_properties_value_permissions_(
             cbuuid(uuid16), props, nsdata(value) if value is not None else None, perms)
         return c
@@ -102,25 +107,43 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
     @objc.python_method
     def addServices(self):
         R, N = CB.CBCharacteristicPropertyRead, CB.CBCharacteristicPropertyNotify
+        W, I = CB.CBCharacteristicPropertyWrite, CB.CBCharacteristicPropertyIndicate
         services = []
 
-        cps = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1818), True)
-        self.chars["cps"] = self._char(0x2A63, N)
-        cps.setCharacteristics_([
-            self.chars["cps"],
-            self._char(0x2A65, R, (0x08).to_bytes(4, "little")),   # crank data supported
-            self._char(0x2A5D, R, bytes([13])),
-        ])
-        services.append(cps)
+        if "ftms" in self.sensors:
+            ftms = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1826), True)
+            self.chars["ftms"] = self._char(0x2AD2, N)
+            self.chars["ftms_cp"] = self._char(0x2AD9, W | I, writable=True)
+            self.chars["ftms_status"] = self._char(0x2ADA, N)
+            ftms.setCharacteristics_([
+                # machine features: cadence + power; targets: power + simulation
+                self._char(0x2ACC, R, (0x00004002).to_bytes(4, "little") + (0x00002008).to_bytes(4, "little")),
+                self.chars["ftms"],
+                self._char(0x2AD8, R, (0).to_bytes(2, "little") + (2000).to_bytes(2, "little") + (1).to_bytes(2, "little")),
+                self.chars["ftms_status"],
+                self.chars["ftms_cp"],
+            ])
+            services.append(ftms)
 
-        csc = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1816), True)
-        self.chars["csc"] = self._char(0x2A5B, N)
-        csc.setCharacteristics_([
-            self.chars["csc"],
-            self._char(0x2A5C, R, (0x01).to_bytes(2, "little")),   # wheel data supported
-            self._char(0x2A5D, R, bytes([13])),
-        ])
-        services.append(csc)
+        if "power" in self.sensors:
+            cps = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1818), True)
+            self.chars["cps"] = self._char(0x2A63, N)
+            cps.setCharacteristics_([
+                self.chars["cps"],
+                self._char(0x2A65, R, (0x08).to_bytes(4, "little")),   # crank data supported
+                self._char(0x2A5D, R, bytes([13])),
+            ])
+            services.append(cps)
+
+        if "speed" in self.sensors:
+            csc = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1816), True)
+            self.chars["csc"] = self._char(0x2A5B, N)
+            csc.setCharacteristics_([
+                self.chars["csc"],
+                self._char(0x2A5C, R, (0x01).to_bytes(2, "little")),   # wheel data supported
+                self._char(0x2A5D, R, bytes([13])),
+            ])
+            services.append(csc)
 
         if self.want_hr:
             hrs = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x180D), True)
@@ -170,6 +193,22 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
     def peripheralManagerIsReadyToUpdateSubscribers_(self, pm):
         pass  # next tick sends again
 
+    def peripheralManager_didReceiveReadRequest_(self, pm, request):
+        print(f"\n[ble] head unit read {request.characteristic().UUID()}")
+        pm.respondToRequest_withResult_(request, CB.CBATTErrorSuccess)
+
+    def peripheralManager_didReceiveWriteRequests_(self, pm, requests):
+        # FTMS control point: say "success" to everything, change nothing.
+        for req in requests:
+            raw = bytes(req.value() or b"")
+            op = raw[0] if raw else 0
+            print(f"\n[ble] head unit wrote {req.characteristic().UUID()} op=0x{op:02X} (acknowledged, ignored)")
+        pm.respondToRequest_withResult_(requests[0], CB.CBATTErrorSuccess)
+        for req in requests:
+            raw = bytes(req.value() or b"")
+            op = raw[0] if raw else 0
+            self.send("ftms_cp", bytes([0x80, op, 0x01]))
+
     # ---- data ----
     def tick_(self, timer):
         now = time.perf_counter()
@@ -191,26 +230,31 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
 
         self.send("cps", cps_measurement(int(lv.power), None, self.crank))
         self.send("csc", csc_measurement(self.wheel, None))
+        self.send("ftms", ftms_indoor_bike_data(lv.speed_kmh, lv.cadence, int(lv.power)))
         if self.want_hr and lv.heart_rate > 0:
             self.send("hr", hr_measurement(lv.heart_rate))
 
         if now - self.last_print > 1.0:
             self.last_print = now
             subs = sum(self.subs.values())
+            sent = sum(self.sent.values())
+            dropped = sum(self.dropped.values())
             src = "SIMULATED" if self.mode == "simulate" else (
                 f"relay from {lv.source} ({time.time() - lv.last_rx:.1f}s ago)" if lv.last_rx
                 else f"relay: waiting for data on UDP {RELAY_PORT}")
             line = (f"P {lv.power:4.0f} W | C {lv.cadence:3.0f} rpm | "
                     f"S {lv.speed_kmh / 1.609344:5.1f} mph | HR {lv.heart_rate:3.0f} | "
-                    f"subscriptions {subs} | {src}")
+                    f"subs {subs} | sent {sent} dropped {dropped} | {src}")
             print("\r" + line.ljust(120), end="", flush=True)
 
     @objc.python_method
     def send(self, key, payload: bytes):
         ch = self.chars.get(key)
-        if ch is None:
+        if ch is None or not self.subs.get(str(ch.UUID())):
             return
-        self.pm.updateValue_forCharacteristic_onSubscribedCentrals_(nsdata(payload), ch, None)
+        ok = self.pm.updateValue_forCharacteristic_onSubscribedCentrals_(nsdata(payload), ch, None)
+        bucket = self.sent if ok else self.dropped
+        bucket[key] = bucket.get(key, 0) + 1
 
 
 def relay_listener(live: Live) -> None:
@@ -247,7 +291,18 @@ def main():
     ap = argparse.ArgumentParser(description="Trainer Bridge Mac Bluetooth sensor")
     ap.add_argument("mode", choices=["simulate", "relay"])
     ap.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
+    ap.add_argument("--only", choices=["power", "speed", "hr"],
+                    help="broadcast just one sensor (testing)")
+    ap.add_argument("--ftms", action="store_true",
+                    help="one smart-trainer sensor with power, cadence and speed (plus HR unless --no-hr)")
     args = ap.parse_args()
+    if args.only:
+        sensors = {args.only}
+    elif args.ftms:
+        sensors = {"ftms"} | (set() if args.no_hr else {"hr"})
+    else:
+        sensors = {"power", "speed"} | (set() if args.no_hr else {"hr"})
+    print(f"Sensors: {', '.join(sorted(sensors))}")
 
     live = Live()
     if args.mode == "relay":
@@ -255,7 +310,7 @@ def main():
         print(f"Listening for data from the Windows PC on UDP port {RELAY_PORT}.")
         print(f"On Windows run:  run.bat --output relay --relay-host {local_ips()[0]}\n")
 
-    peripheral = Peripheral.alloc().initWithLive_mode_hr_(live, args.mode, not args.no_hr)  # keep a reference
+    peripheral = Peripheral.alloc().initWithLive_mode_sensors_(live, args.mode, sensors)  # keep a reference
     try:
         AppHelper.runConsoleEventLoop(installInterrupt=True)
     except KeyboardInterrupt:
