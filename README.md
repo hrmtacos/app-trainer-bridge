@@ -281,7 +281,16 @@ then unplug and replug the stick. Run `ant-check.bat` to confirm.
 Close Zwift, Garmin Express, TrainerRoad or anything else that uses ANT+,
 then retry.
 
-**The Edge doesn't find the Bluetooth sensors**
+**Garmin Edge doesn't find the Bluetooth sensors (known limitation)**
+Tested on an Edge 1060 with an Intel adapter on Windows 11: Windows
+advertises the sensors correctly (a phone running nRF Connect sees and
+connects to them), but the Edge never lists them, even though it does list
+the same sensor type advertised from a phone. Windows builds the
+advertisement itself and doesn't let apps control its contents, so this
+can't be fixed in the app. **Use [ANT+ output](#ant-output-usb-stick) with
+Garmin Edge units.** Other head units may work over Bluetooth.
+
+**Other head units don't find the Bluetooth sensors**
 - Make sure `simulate.bat` or `run.bat` is running and shows no error.
 - Turn Bluetooth off and on in Windows settings, then restart the app.
 - On the Edge, use **Search All**, not a specific sensor type.

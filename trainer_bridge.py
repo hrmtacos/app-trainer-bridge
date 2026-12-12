@@ -631,63 +631,6 @@ class BlePeripheral:
             await asyncio.sleep(min(5.0, 1.0 * attempt))
         return False
 
-    def start_legacy_advert(self) -> None:
-        """Extra classic-format (non-extended) advertisement listing our service
-        UUIDs, for head units that ignore Windows' GATT advertisement."""
-        from winrt.windows.devices.bluetooth.advertisement import (
-            BluetoothLEAdvertisement, BluetoothLEAdvertisementPublisher,
-            BluetoothLEAdvertisementDataSection)
-        uuids = [self._uuids[n] for n, _ in self.providers]
-        adv = BluetoothLEAdvertisement()
-        try:
-            for u in uuids:
-                adv.service_uuids.append(u16(u))
-            how = "service list"
-        except Exception:
-            data = b"".join(struct.pack("<H", u) for u in uuids)
-            adv.data_sections.append(BluetoothLEAdvertisementDataSection(0x03, data))
-            how = "raw data section"
-        try:
-            adv.data_sections.append(BluetoothLEAdvertisementDataSection(0x08, b"TrainerBr"))
-            named = True
-        except Exception:
-            named = False
-        pub = BluetoothLEAdvertisementPublisher(adv)
-        try:
-            pub.use_extended_advertisement = False
-        except Exception:
-            pass
-
-        def on_status(sender, args):
-            err = args.error.name if args.error is not None else ""
-            st = args.status.name + (f"/{err}" if err not in ("", "SUCCESS") else "")
-            if self.adv_status.get("legacy") != st:
-                print(f"\n[ble] legacy advert: {st}")
-            self.adv_status["legacy"] = st
-
-        pub.add_status_changed(on_status)
-        try:
-            pub.start()
-        except Exception as e:
-            # Some Windows builds refuse the name section; retry without it.
-            if named:
-                adv2 = BluetoothLEAdvertisement()
-                for u in uuids:
-                    adv2.service_uuids.append(u16(u))
-                pub = BluetoothLEAdvertisementPublisher(adv2)
-                try:
-                    pub.use_extended_advertisement = False
-                except Exception:
-                    pass
-                pub.add_status_changed(on_status)
-                pub.start()
-                named = False
-            else:
-                raise RuntimeError(f"Legacy advert failed to start: {e}")
-        self._publisher = pub
-        ids = ", ".join(f"0x{u:04X}" for u in uuids)
-        print(f"[ble] legacy advert: requested ({ids} via {how}{', name TrainerBr' if named else ''})")
-
     async def watchdog(self, every: float = 5.0) -> None:
         """Restart any service whose advertising stops or aborts mid-ride."""
         while True:
@@ -698,12 +641,6 @@ class BlePeripheral:
                     await self._start_one(name, prov, tries=3)
 
     def stop(self) -> None:
-        pub = getattr(self, "_publisher", None)
-        if pub is not None:
-            try:
-                pub.stop()
-            except Exception:
-                pass
         for _, prov in self.providers:
             try:
                 prov.stop_advertising()
@@ -819,8 +756,6 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
         ble = BlePeripheral(cfg, heart_rate=want_hr)
         await ble.start()
         await ble.advertise()
-        if cfg.get("legacy_adv"):
-            ble.start_legacy_advert()
         wd = asyncio.create_task(ble.watchdog())
         bc = asyncio.create_task(broadcaster(ble, cfg, live))
         print(f"Bluetooth ({cfg['mode']}). On the Edge: Sensors > Add Sensor > Search All.")
@@ -1119,8 +1054,6 @@ def main() -> None:
         p.add_argument("--units", choices=["auto", "mph", "kmh"])
         p.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
         p.add_argument("--output", choices=["ble", "ant", "both"], help="Bluetooth, ANT+ stick, or both")
-        p.add_argument("--legacy-adv", action="store_true",
-                       help="experimental: add a classic-format Bluetooth advert")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -1147,8 +1080,6 @@ def main() -> None:
                 cfg["broadcast_hr"] = False
             if getattr(args, "output", None):
                 cfg["output"] = args.output
-            if getattr(args, "legacy_adv", False):
-                cfg["legacy_adv"] = True
             asyncio.run(cmd_run(cfg, simulate=(args.cmd == "simulate")))
     except KeyboardInterrupt:
         print("\nStopped.")
