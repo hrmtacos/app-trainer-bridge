@@ -1,5 +1,10 @@
 @echo off
 cd /d "%~dp0"
-call .venv\Scripts\activate.bat
-python trainer_bridge.py simulate %*
+if not exist ".venv\Scripts\python.exe" (
+  echo Setup hasn't been run yet in this folder. Running setup.bat first...
+  echo.
+  call setup.bat
+  if not exist ".venv\Scripts\python.exe" exit /b 1
+)
+".venv\Scripts\python.exe" trainer_bridge.py simulate %*
 pause

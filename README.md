@@ -47,6 +47,7 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 2. Double-click **`setup.bat`**. It creates a private Python environment in
    the folder and installs what the app needs. Takes about a minute.
 
+If you skip this, the other `.bat` files run it for you the first time.
 You only do this once. To update later, download the new ZIP over the old
 folder (your `config.json` is kept) and run `setup.bat` again.
 
