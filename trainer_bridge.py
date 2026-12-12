@@ -420,6 +420,7 @@ class BlePeripheral:
         self.heart_rate = heart_rate
         self.providers = []
         self._uuids: dict[str, int] = {}
+        self._handlers: dict[str, object] = {}
         self.chars: dict[str, object] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self.adv_status: dict[str, str] = {}
@@ -561,30 +562,78 @@ class BlePeripheral:
         finally:
             deferral.complete()
 
-    def advertise(self) -> None:
+    async def advertise(self) -> bool:
+        """Start each service one at a time; retry ones Windows aborts."""
+        ok_all = True
+        for name, prov in self.providers:
+            if not await self._start_one(name, prov):
+                ok_all = False
+            await asyncio.sleep(0.5)   # give the radio a moment between services
+        summary = ", ".join(f"{n} {self._status(p)}" for n, p in self.providers)
+        print(f"\nAdvertising: {summary}")
+        if not ok_all:
+            print("Some sensors failed to start. The app keeps retrying in the background.\n"
+                  "If it never reaches STARTED, try:  simulate.bat --mode ftms  (one sensor only)")
+        return ok_all
+
+    @staticmethod
+    def _status(prov) -> str:
+        try:
+            return prov.advertisement_status.name
+        except Exception:
+            return "UNKNOWN"
+
+    async def _start_one(self, name: str, prov, tries: int = 6) -> bool:
         from winrt.windows.devices.bluetooth.genericattributeprofile import (
             GattServiceProviderAdvertisingParameters)
-        for name, prov in self.providers:
-            params = GattServiceProviderAdvertisingParameters()
-            params.is_connectable = True
-            params.is_discoverable = True
-
+        good = ("STARTED", "STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA")
+        if name not in self._handlers:
             def on_status(sender, args, name=name):
                 st = args.status.name
                 err = args.error.name if args.error is not None else ""
-                val = st if err in ("", "SUCCESS") else f"{st}/{err}"
-                if self.adv_status.get(name) != val:
-                    print(f"\n[ble] {name} advertising: {val}")
-                self.adv_status[name] = val
+                self.adv_status[name] = st if err in ("", "SUCCESS") else f"{st}/{err}"
+            self._handlers[name] = prov.add_advertisement_status_changed(on_status)
 
-            prov.add_advertisement_status_changed(on_status)
+        for attempt in range(1, tries + 1):
+            params = GattServiceProviderAdvertisingParameters()
+            params.is_connectable = True
+            params.is_discoverable = True
+            if self._status(prov) in ("STARTED", "ABORTED", "STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA"):
+                try:
+                    prov.stop_advertising()
+                    await asyncio.sleep(0.3)
+                except Exception:
+                    pass
             try:
-                prov.start_advertising(params)
-            except TypeError:
-                prov.start_advertising_with_parameters(params)
-            self.adv_status[name] = "starting"
-            print(f"[ble] {name} service (0x{self._uuids[name]:04X}): advertising requested, "
-                  f"status now {prov.advertisement_status.name}")
+                try:
+                    prov.start_advertising(params)
+                except TypeError:
+                    prov.start_advertising_with_parameters(params)
+            except Exception as e:
+                print(f"[ble] {name}: start failed ({e})")
+            # An early ABORTED can turn into STARTED a moment later: wait it out.
+            deadline = time.perf_counter() + 4.0
+            while time.perf_counter() < deadline:
+                st = self._status(prov)
+                if st in good:
+                    print(f"[ble] {name} (0x{self._uuids[name]:04X}): {st}"
+                          + (f" after {attempt} tries" if attempt > 1 else ""))
+                    return True
+                await asyncio.sleep(0.2)
+            err = self.adv_status.get(name, "")
+            print(f"[ble] {name} (0x{self._uuids[name]:04X}): try {attempt}/{tries} -> "
+                  f"{self._status(prov)}{f' ({err})' if '/' in err else ''}")
+            await asyncio.sleep(min(5.0, 1.0 * attempt))
+        return False
+
+    async def watchdog(self, every: float = 5.0) -> None:
+        """Restart any service whose advertising stops or aborts mid-ride."""
+        while True:
+            await asyncio.sleep(every)
+            for name, prov in self.providers:
+                if self._status(prov) not in ("STARTED", "STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA"):
+                    print(f"\n[ble] {name} advertising is {self._status(prov)}; restarting...")
+                    await self._start_one(name, prov, tries=3)
 
     def stop(self) -> None:
         for _, prov in self.providers:
@@ -687,7 +736,8 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
         simulate or "heart_rate" in (cfg.get("regions") or {}))
     ble = BlePeripheral(cfg, heart_rate=want_hr)
     await ble.start()
-    ble.advertise()
+    await ble.advertise()
+    wd = asyncio.create_task(ble.watchdog())
     print(f"Broadcasting ({cfg['mode']}). On the Edge: Sensors > Add Sensor > search.")
     print("Ctrl+C to stop.\n")
 
@@ -726,6 +776,7 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
             await asyncio.sleep(max(0.0, period - (time.perf_counter() - t0)))
     finally:
         bc.cancel()
+        wd.cancel()
         ble.stop()
 
 
@@ -951,6 +1002,7 @@ def main() -> None:
     for p in (r, sub.choices["simulate"]):
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
         p.add_argument("--units", choices=["auto", "mph", "kmh"])
+        p.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -969,6 +1021,8 @@ def main() -> None:
         elif args.cmd in ("simulate", "run"):
             if getattr(args, "mode", None):
                 cfg["mode"] = args.mode
+            if getattr(args, "no_hr", False):
+                cfg["broadcast_hr"] = False
             asyncio.run(cmd_run(cfg, simulate=(args.cmd == "simulate")))
     except KeyboardInterrupt:
         print("\nStopped.")

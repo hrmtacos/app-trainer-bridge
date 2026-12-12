@@ -217,6 +217,17 @@ Your Bluetooth hardware doesn't support the peripheral role. Use a USB
 Bluetooth 5.x adapter that lists peripheral/advertising support, and disable
 the built-in one in Device Manager if Windows keeps using it.
 
+**Advertising shows ABORTED**
+Windows sometimes refuses to start a sensor at first, especially when
+several start at once. The app starts them one at a time, retries up to
+6 times each, and keeps retrying every 5 seconds in the background. If one
+never reaches `STARTED`:
+- Close other apps that use Bluetooth LE on the PC (phone-link apps, other
+  trainer apps, Bluetooth utilities), then try again.
+- Try fewer sensors: `simulate.bat --no-hr`, or `simulate.bat --mode ftms`
+  (one combined sensor).
+- Toggle Bluetooth off and on in Windows settings, or restart the PC.
+
 **The Edge doesn't find the sensors**
 - Make sure `simulate.bat` or `run.bat` is running and shows no error.
 - Turn Bluetooth off and on in Windows settings, then restart the app.
