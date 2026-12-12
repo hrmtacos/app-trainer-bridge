@@ -250,9 +250,15 @@ Rouvy + screen reading (Windows PC)  --Wi-Fi/LAN-->  Mac  --Bluetooth-->  Edge
    (If you missed it: System Settings → Privacy & Security → Bluetooth →
    turn on Terminal, then run it again.)
 3. On the Edge: remove the trainer from Sensors, then **Add Sensor → Search
-   All**. Look for **TrainerBridge** and add the Power, Speed and Heart Rate
-   sensors. Set the Speed sensor's wheel size to **Manual, 2096 mm**.
-4. Numbers should move: about 200 W, 90 rpm, 20 mph, 130 bpm.
+   All**. Add **TrainerBridge** (it shows as a power meter).
+4. Numbers should move: about 200 W, 90 rpm, 20 mph.
+
+**One sensor per device:** in testing, a Garmin Edge 1060 used only one
+sensor from the Mac. With power, speed and heart rate advertised it picked
+heart rate; with power alone it worked. So by default the Mac sends a single
+**power meter that also carries cadence and speed** (wheel data inside the
+power sensor). Pair your heart-rate strap to the Edge directly.
+`--all` advertises separate sensors for head units that handle that.
 
 ### Step 2: Real data from Windows
 1. On the Mac: `bash mac-relay.command`. It prints the Mac's IP address and

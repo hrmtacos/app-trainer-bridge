@@ -73,6 +73,8 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
         self.added = 0
         self.advertising = False
         self.wheel = RevCounter(1024, 0xFFFFFFFF)
+        self.wheel_cps = RevCounter(2048, 0xFFFFFFFF)   # power service uses 1/2048 s
+        self.cps_wheel = "power+speed" in sensors
         self.crank = RevCounter(1024, 0xFFFF)
         self.t0 = time.perf_counter()
         self.last = self.t0
@@ -125,12 +127,13 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
             ])
             services.append(ftms)
 
-        if "power" in self.sensors:
+        if "power" in self.sensors or self.cps_wheel:
             cps = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1818), True)
             self.chars["cps"] = self._char(0x2A63, N)
+            feat = 0x08 | (0x04 if self.cps_wheel else 0)               # crank (+ wheel) data
             cps.setCharacteristics_([
                 self.chars["cps"],
-                self._char(0x2A65, R, (0x08).to_bytes(4, "little")),   # crank data supported
+                self._char(0x2A65, R, feat.to_bytes(4, "little")),
                 self._char(0x2A5D, R, bytes([13])),
             ])
             services.append(cps)
@@ -227,8 +230,10 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
         circ = WHEEL_MM / 1000.0
         self.wheel.update((lv.speed_kmh / 3.6) / circ, now, dt)
         self.crank.update(lv.cadence / 60.0, now, dt)
+        self.wheel_cps.update((lv.speed_kmh / 3.6) / circ, now, dt)
 
-        self.send("cps", cps_measurement(int(lv.power), None, self.crank))
+        self.send("cps", cps_measurement(int(lv.power),
+                                         self.wheel_cps if self.cps_wheel else None, self.crank))
         self.send("csc", csc_measurement(self.wheel, None))
         self.send("ftms", ftms_indoor_bike_data(lv.speed_kmh, lv.cadence, int(lv.power)))
         if self.want_hr and lv.heart_rate > 0:
@@ -291,17 +296,20 @@ def main():
     ap = argparse.ArgumentParser(description="Trainer Bridge Mac Bluetooth sensor")
     ap.add_argument("mode", choices=["simulate", "relay"])
     ap.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
-    ap.add_argument("--only", choices=["power", "speed", "hr"],
-                    help="broadcast just one sensor (testing)")
+    ap.add_argument("--only", choices=["power", "power+speed", "speed", "hr"],
+                    help="broadcast just one sensor. Default: power+speed (Garmin Edge uses "
+                         "one sensor per device)")
+    ap.add_argument("--all", action="store_true",
+                    help="advertise power, speed and HR as separate sensors (other head units)")
     ap.add_argument("--ftms", action="store_true",
                     help="one smart-trainer sensor with power, cadence and speed (plus HR unless --no-hr)")
     args = ap.parse_args()
-    if args.only:
-        sensors = {args.only}
-    elif args.ftms:
+    if args.ftms:
         sensors = {"ftms"} | (set() if args.no_hr else {"hr"})
-    else:
+    elif args.all:
         sensors = {"power", "speed"} | (set() if args.no_hr else {"hr"})
+    else:
+        sensors = {args.only or "power+speed"}
     print(f"Sensors: {', '.join(sorted(sensors))}")
 
     live = Live()
