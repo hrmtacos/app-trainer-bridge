@@ -41,7 +41,8 @@ DEFAULT_CONFIG = {
     "regions": {},               # filled in by `calibrate`
     "speed_units": "auto",       # "auto" (read MI/H or KM/H label), "mph", or "kmh"
     "broadcast_hr": True,        # broadcast heart rate if a heart-rate box is calibrated
-    "mode": "cps_csc",           # "cps_csc", "cps_only", or "ftms"
+    "output": "ble",             # "ble" (Bluetooth), "ant" (USB ANT+ stick), or "both"
+    "mode": "cps_csc",           # Bluetooth sensor layout: "cps_csc", "cps_only", or "ftms"
     "cps_include_crank": True,   # cadence inside the power meter
     "cps_include_wheel": False,  # speed inside the power meter (some units use it)
     "csc_include_crank": False,  # cadence inside the speed sensor too
@@ -717,7 +718,7 @@ async def broadcaster(ble: BlePeripheral, cfg: dict, live: Live) -> None:
 def status_line(cfg, live, ble, extra="") -> str:
     parts = [f"P {live.power:4.0f} W", f"C {live.cadence:3.0f} rpm",
              f"S {live.speed_native:5.1f} {units_label(cfg)}"]
-    if ble is None or ble.heart_rate:
+    if live.heart_rate > 0 or "heart_rate" in (cfg.get("regions") or {}) or (ble is not None and ble.heart_rate):
         parts.append(f"HR {live.heart_rate:3.0f}" if live.heart_rate > 0 else "HR --")
     if ble is not None:
         if cfg["mode"] == "ftms":
@@ -738,15 +739,31 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
     reader = None if simulate else ScreenReader(cfg)
     want_hr = bool(cfg.get("broadcast_hr", True)) and (
         simulate or "heart_rate" in (cfg.get("regions") or {}))
-    ble = BlePeripheral(cfg, heart_rate=want_hr)
-    await ble.start()
-    await ble.advertise()
-    wd = asyncio.create_task(ble.watchdog())
-    print(f"Broadcasting ({cfg['mode']}). On the Edge: Sensors > Add Sensor > search.")
+    output = str(cfg.get("output", "ble")).lower()
+    use_ble = output in ("ble", "both")
+    use_ant = output in ("ant", "both")
+
+    ble = None
+    bc = wd = None
+    ant = None
+    if use_ant:
+        from ant_output import AntOutput
+        ant = AntOutput(cfg, live, lambda v: to_kmh(v, cfg), heart_rate=want_hr)
+        ant.start()
+        save_config(cfg)  # keep the ANT+ device numbers the same next time
+        print(f"ANT+ stick: {ant.stick}. On the Edge: Sensors > Add Sensor > Search All.\n")
+    if use_ble:
+        ble = BlePeripheral(cfg, heart_rate=want_hr)
+        await ble.start()
+        await ble.advertise()
+        wd = asyncio.create_task(ble.watchdog())
+        bc = asyncio.create_task(broadcaster(ble, cfg, live))
+        print(f"Bluetooth ({cfg['mode']}). On the Edge: Sensors > Add Sensor > Search All.")
+    if not (use_ble or use_ant):
+        raise RuntimeError(f"Unknown output '{output}'. Use ble, ant, or both.")
     print("Ctrl+C to stop.\n")
 
     filters = make_filters(cfg)
-    bc = asyncio.create_task(broadcaster(ble, cfg, live))
     period = 1.0 / max(1.0, float(cfg.get("ocr_hz", 4)))
     t_start = time.perf_counter()
     last_print = 0.0
@@ -775,13 +792,19 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
                 live.heart_rate = filters["heart_rate"].get(now, stale)
                 extra = f"OCR {reader.last_ms:3.0f} ms"
             if t0 - last_print > 0.5:
+                if ant is not None:
+                    extra = f"{ant.status()} | {extra}"
                 print("\r" + status_line(cfg, live, ble, extra).ljust(110), end="", flush=True)
                 last_print = t0
             await asyncio.sleep(max(0.0, period - (time.perf_counter() - t0)))
     finally:
-        bc.cancel()
-        wd.cancel()
-        ble.stop()
+        for task in (bc, wd):
+            if task is not None:
+                task.cancel()
+        if ble is not None:
+            ble.stop()
+        if ant is not None:
+            ant.stop()
 
 
 class UnitsWatcher:
@@ -1002,12 +1025,14 @@ def main() -> None:
     t.add_argument("--seconds", type=float, default=30)
     t.add_argument("--units", choices=["auto", "mph", "kmh"])
     sub.add_parser("simulate", help="broadcast fake data to test pairing")
+    sub.add_parser("ant-check", help="check that the ANT+ stick is usable")
     r = sub.add_parser("run", help="read Rouvy and broadcast")
     for p in (r, sub.choices["simulate"]):
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
         p.add_argument("--units", choices=["auto", "mph", "kmh"])
         p.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
         p.add_argument("--no-name", action="store_true", help="leave the PC name out of the advert")
+        p.add_argument("--output", choices=["ble", "ant", "both"], help="Bluetooth, ANT+ stick, or both")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -1021,6 +1046,10 @@ def main() -> None:
             if args.monitor:
                 cfg["monitor"] = args.monitor
             cmd_calibrate(cfg, args.delay)
+        elif args.cmd == "ant-check":
+            from ant_output import find_stick
+            desc, problem = find_stick()
+            print(f"ANT+ stick ready: {desc}" if desc else f"ANT+ stick problem: {problem}")
         elif args.cmd == "test-ocr":
             asyncio.run(cmd_test_ocr(cfg, args.seconds))
         elif args.cmd in ("simulate", "run"):
@@ -1030,6 +1059,8 @@ def main() -> None:
                 cfg["broadcast_hr"] = False
             if getattr(args, "no_name", False):
                 cfg["adv_name"] = False
+            if getattr(args, "output", None):
+                cfg["output"] = args.output
             asyncio.run(cmd_run(cfg, simulate=(args.cmd == "simulate")))
     except KeyboardInterrupt:
         print("\nStopped.")

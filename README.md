@@ -1,8 +1,9 @@
 # Trainer Bridge
 
 Reads **power, cadence, speed and heart rate** off the Rouvy screen on a Windows PC and
-broadcasts them as standard Bluetooth sensors that a Garmin Edge (or any
-head unit) can pair with.
+broadcasts them as standard sensors that a Garmin Edge (or any head unit)
+can pair with: over **Bluetooth** from the PC, or over **ANT+** from a USB
+ANT+ stick.
 
 **Why:** if your trainer is connected to Rouvy (wired or wireless), pairing
 your head unit to the trainer as well can cause power/speed dropouts, two
@@ -25,9 +26,10 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 6. [Step 4: Ride](#step-4-ride)
 7. [Speed units (mph / km/h)](#speed-units-mph--kmh)
 8. [Heart rate](#heart-rate)
-9. [Settings](#settings)
-10. [Troubleshooting](#troubleshooting)
-11. [How it works](#how-it-works)
+9. [ANT+ output (USB stick)](#ant-output-usb-stick)
+10. [Settings](#settings)
+11. [Troubleshooting](#troubleshooting)
+12. [How it works](#how-it-works)
 
 ---
 
@@ -38,8 +40,11 @@ records Rouvy's own numbers, and never sees a controllable trainer.
   on startup and tells you if yours can't; a USB Bluetooth 5.x adapter fixes it.
 - **Python 3.12** from [python.org](https://www.python.org/downloads/).
   During install, tick **"Add python.exe to PATH"**.
-- **A head unit** that pairs with Bluetooth power and speed sensors
-  (tested target: Garmin Edge 1050 / 1060)
+- **A head unit** that pairs with Bluetooth or ANT+ power and speed sensors
+  (target: Garmin Edge 1050 / 1060)
+- **Optional: a USB ANT+ stick** for ANT+ output (Garmin, Wahoo, CYCPLUS and
+  most others work). Recommended for Garmin Edge units; see
+  [ANT+ output](#ant-output-usb-stick).
 
 ## Install
 1. On the GitHub page, click **Code → Download ZIP**, and unzip it somewhere
@@ -184,6 +189,45 @@ the Edge shows no heart rate rather than a wrong one. To turn heart rate
 off, set `"broadcast_hr": false` in `config.json` or re-run calibrate and
 press **S** at the heart-rate step.
 
+## ANT+ output (USB stick)
+Every Garmin Edge accepts ANT+ power, speed and heart-rate sensors, and
+ANT+ sensors simply broadcast, so there's nothing for the head unit to
+reject. If your Edge doesn't find the Bluetooth sensors, use this.
+
+### One-time setup
+1. **Plug in the ANT+ stick.** Use a USB extension cable if you can, so the
+   stick sits in the open within a few feet of the Edge.
+2. **Install the WinUSB driver with Zadig** (Windows needs this so the app
+   can talk to the stick):
+   1. Download Zadig from [zadig.akeo.ie](https://zadig.akeo.ie/) and run it.
+   2. Menu **Options → List All Devices**.
+   3. In the dropdown, choose the ANT stick. It's usually called
+      **"ANT USBStick2"**, **"ANT USB-m Stick"** or similar, with USB ID
+      **0FCF 1008** or **0FCF 1009**.
+   4. Make sure the target driver (right of the green arrow) is **WinUSB**.
+   5. Click **Replace Driver** (or **Install Driver**) and wait for it to
+      finish.
+   6. Unplug the stick and plug it back in.
+3. Run **`setup.bat`** again (adds the ANT+ libraries).
+4. Run **`ant-check.bat`**. It should say `ANT+ stick ready: ...`.
+
+> Zadig replaces the stick's driver. Apps that used the stick through
+> Garmin's driver (for example Garmin Express) may stop seeing it. To undo:
+> Device Manager → the stick → Uninstall device (tick "delete driver"),
+> then replug.
+
+### Use
+- Test: `simulate.bat --output ant`
+- Ride: `run.bat --output ant`
+- To make ANT+ the default, set `"output": "ant"` in `config.json`.
+  `"both"` sends ANT+ and Bluetooth at the same time.
+
+On the Edge: remove the trainer from Sensors, then **Add Sensor → Search
+All**. Add the **Power**, **Speed** and (if you want it) **Heart Rate**
+sensors. Set the Speed sensor's wheel size to **Manual, 2096 mm**. The
+sensor numbers stay the same between runs (saved in `config.json`), so
+the Edge reconnects automatically next time.
+
 ## Settings
 `config.json` is created on first run. Close the app before editing it.
 
@@ -191,6 +235,7 @@ press **S** at the heart-rate step.
 |---|---|---|
 | `speed_units` | `"auto"` | `"auto"` (read from screen), `"mph"`, or `"kmh"` |
 | `broadcast_hr` | `true` | Broadcast heart rate when a heart-rate box is calibrated |
+| `output` | `"ble"` | `"ble"` (Bluetooth), `"ant"` (USB ANT+ stick), or `"both"` |
 | `mode` | `"cps_csc"` | Bluetooth sensors to show (see below) |
 | `wheel_circumference_mm` | `2096` | Must match the speed sensor's wheel size on the Edge |
 | `ocr_hz` | `4` | Screen reads per second |
@@ -228,7 +273,15 @@ never reaches `STARTED`:
   (one combined sensor).
 - Toggle Bluetooth off and on in Windows settings, or restart the PC.
 
-**The Edge doesn't find the sensors**
+**ANT+: "No ANT+ stick found" or "Windows isn't letting this app use it"**
+The WinUSB driver isn't installed for the stick. Repeat the Zadig steps,
+then unplug and replug the stick. Run `ant-check.bat` to confirm.
+
+**ANT+: "another app is using it"**
+Close Zwift, Garmin Express, TrainerRoad or anything else that uses ANT+,
+then retry.
+
+**The Edge doesn't find the Bluetooth sensors**
 - Make sure `simulate.bat` or `run.bat` is running and shows no error.
 - Turn Bluetooth off and on in Windows settings, then restart the app.
 - On the Edge, use **Search All**, not a specific sensor type.
@@ -276,7 +329,9 @@ displayed power, the Edge records that average.
 2. Cleans each crop (enlarges it, boosts contrast, makes it black text on
    white) and reads it with Windows' built-in text recognition.
 3. Throws out impossible values and single-frame jumps.
-4. Advertises standard Bluetooth LE sensors from your PC:
+4. Sends standard sensors over Bluetooth LE from your PC and/or ANT+ from a
+   USB stick. ANT+: Bicycle Power (device type 11), Bike Speed (123), Heart
+   Rate (120). Bluetooth:
    - **Cycling Power Service** (0x1818): power + cadence
    - **Cycling Speed and Cadence** (0x1816): speed, sent as wheel turns on a
      2096 mm wheel

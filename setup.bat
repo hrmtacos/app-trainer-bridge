@@ -36,7 +36,7 @@ echo Installing packages (about a minute)...
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 ( echo. & echo Package install failed. Scroll up for the error. & pause & exit /b 1 )
 
-".venv\Scripts\python.exe" -c "import mss, PIL, numpy, winrt.windows.media.ocr, winrt.windows.devices.bluetooth.genericattributeprofile" 
+".venv\Scripts\python.exe" -c "import mss, PIL, numpy, winrt.windows.media.ocr, winrt.windows.devices.bluetooth.genericattributeprofile, openant, usb, libusb_package" 
 if errorlevel 1 ( echo. & echo Packages installed but failed to load. Scroll up for the error. & pause & exit /b 1 )
 
 echo.
