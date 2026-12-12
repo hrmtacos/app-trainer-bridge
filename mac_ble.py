@@ -1,0 +1,264 @@
+"""
+Trainer Bridge - Mac Bluetooth sensor
+
+Broadcasts Bluetooth LE sensors from a Mac using CoreBluetooth (the same
+Bluetooth stack as iPhone), which head units like the Garmin Edge accept:
+
+  * Cycling Power (0x1818)            -> power + cadence
+  * Cycling Speed & Cadence (0x1816)  -> speed
+  * Heart Rate (0x180D)               -> heart rate
+
+Modes:
+  python3 mac_ble.py simulate         fake data (pairing test)
+  python3 mac_ble.py relay            real data sent from the Windows PC
+                                      (run.bat --output relay --relay-host <this Mac's IP>)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import socket
+import sys
+import threading
+import time
+
+import objc
+from Foundation import NSObject, NSData, NSTimer
+from PyObjCTools import AppHelper
+import CoreBluetooth as CB
+
+from trainer_bridge import (RevCounter, cps_measurement, csc_measurement,
+                            hr_measurement)
+
+RELAY_PORT = 47800
+WHEEL_MM = 2096
+NAME = "TrainerBridge"
+
+
+def cbuuid(x: int):
+    return CB.CBUUID.UUIDWithString_(f"{x:04X}")
+
+
+def nsdata(b: bytes):
+    return NSData.dataWithBytes_length_(b, len(b))
+
+
+class Live:
+    def __init__(self):
+        self.power = 0.0
+        self.cadence = 0.0
+        self.speed_kmh = 0.0
+        self.heart_rate = 0.0
+        self.last_rx = 0.0
+        self.source = ""
+
+
+class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDelegate")]):
+
+    def initWithLive_mode_hr_(self, live, mode, hr):
+        self = objc.super(Peripheral, self).init()
+        if self is None:
+            return None
+        self.live = live
+        self.mode = mode
+        self.want_hr = hr
+        self.chars = {}
+        self.subs = {}
+        self.pending = 0
+        self.added = 0
+        self.advertising = False
+        self.wheel = RevCounter(1024, 0xFFFFFFFF)
+        self.crank = RevCounter(1024, 0xFFFF)
+        self.t0 = time.perf_counter()
+        self.last = self.t0
+        self.last_print = 0.0
+        self.pm = CB.CBPeripheralManager.alloc().initWithDelegate_queue_(self, None)
+        return self
+
+    # ---- setup ----
+    def peripheralManagerDidUpdateState_(self, pm):
+        st = pm.state()
+        if st == CB.CBManagerStatePoweredOn:
+            print("Bluetooth is on. Adding services...")
+            self.addServices()
+        elif st == CB.CBManagerStateUnauthorized:
+            print("Bluetooth permission denied. Open System Settings > Privacy & Security > "
+                  "Bluetooth, allow Terminal, then run this again.")
+            AppHelper.stopEventLoop()
+        elif st == CB.CBManagerStatePoweredOff:
+            print("Bluetooth is off. Turn it on in Control Center.")
+        else:
+            print(f"Bluetooth state: {st} (waiting)")
+
+    def _char(self, uuid16, props, value=None):
+        perms = CB.CBAttributePermissionsReadable
+        c = CB.CBMutableCharacteristic.alloc().initWithType_properties_value_permissions_(
+            cbuuid(uuid16), props, nsdata(value) if value is not None else None, perms)
+        return c
+
+    def addServices(self):
+        R, N = CB.CBCharacteristicPropertyRead, CB.CBCharacteristicPropertyNotify
+        services = []
+
+        cps = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1818), True)
+        self.chars["cps"] = self._char(0x2A63, N)
+        cps.setCharacteristics_([
+            self.chars["cps"],
+            self._char(0x2A65, R, (0x08).to_bytes(4, "little")),   # crank data supported
+            self._char(0x2A5D, R, bytes([13])),
+        ])
+        services.append(cps)
+
+        csc = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1816), True)
+        self.chars["csc"] = self._char(0x2A5B, N)
+        csc.setCharacteristics_([
+            self.chars["csc"],
+            self._char(0x2A5C, R, (0x01).to_bytes(2, "little")),   # wheel data supported
+            self._char(0x2A5D, R, bytes([13])),
+        ])
+        services.append(csc)
+
+        if self.want_hr:
+            hrs = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x180D), True)
+            self.chars["hr"] = self._char(0x2A37, N)
+            hrs.setCharacteristics_([self.chars["hr"], self._char(0x2A38, R, bytes([1]))])
+            services.append(hrs)
+
+        self.services = services
+        self.pending = len(services)
+        for s in services:
+            self.pm.addService_(s)
+
+    def peripheralManager_didAddService_error_(self, pm, service, error):
+        if error is not None:
+            print(f"Could not add service {service.UUID()}: {error}")
+            return
+        self.added += 1
+        print(f"  added {service.UUID()}")
+        if self.added == self.pending:
+            uuids = [s.UUID() for s in self.services]
+            pm.startAdvertising_({
+                CB.CBAdvertisementDataLocalNameKey: NAME,
+                CB.CBAdvertisementDataServiceUUIDsKey: uuids,
+            })
+
+    def peripheralManagerDidStartAdvertising_error_(self, pm, error):
+        if error is not None:
+            print(f"Advertising failed: {error}")
+            return
+        self.advertising = True
+        print(f"\nAdvertising as '{NAME}'. On the Edge: Sensors > Add Sensor > Search All.")
+        print("Ctrl+C to stop.\n")
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            0.5, self, "tick:", None, True)
+
+    # ---- subscriptions ----
+    def peripheralManager_central_didSubscribeToCharacteristic_(self, pm, central, ch):
+        k = str(ch.UUID())
+        self.subs[k] = self.subs.get(k, 0) + 1
+        print(f"\n[ble] head unit subscribed to {ch.UUID()}")
+
+    def peripheralManager_central_didUnsubscribeFromCharacteristic_(self, pm, central, ch):
+        k = str(ch.UUID())
+        self.subs[k] = max(0, self.subs.get(k, 0) - 1)
+        print(f"\n[ble] head unit unsubscribed from {ch.UUID()}")
+
+    def peripheralManagerIsReadyToUpdateSubscribers_(self, pm):
+        pass  # next tick sends again
+
+    # ---- data ----
+    def tick_(self, timer):
+        now = time.perf_counter()
+        dt = now - self.last
+        self.last = now
+        lv = self.live
+        if self.mode == "simulate":
+            t = now - self.t0
+            lv.power = 200 + 40 * math.sin(t / 10)
+            lv.cadence = 90 + 5 * math.sin(t / 7)
+            lv.speed_kmh = 32.2
+            lv.heart_rate = 130 + 10 * math.sin(t / 15)
+        elif time.time() - lv.last_rx > 3.0:
+            lv.power = lv.cadence = lv.speed_kmh = lv.heart_rate = 0.0
+
+        circ = WHEEL_MM / 1000.0
+        self.wheel.update((lv.speed_kmh / 3.6) / circ, now, dt)
+        self.crank.update(lv.cadence / 60.0, now, dt)
+
+        self.send("cps", cps_measurement(int(lv.power), None, self.crank))
+        self.send("csc", csc_measurement(self.wheel, None))
+        if self.want_hr and lv.heart_rate > 0:
+            self.send("hr", hr_measurement(lv.heart_rate))
+
+        if now - self.last_print > 1.0:
+            self.last_print = now
+            subs = sum(self.subs.values())
+            src = "SIMULATED" if self.mode == "simulate" else (
+                f"relay from {lv.source} ({time.time() - lv.last_rx:.1f}s ago)" if lv.last_rx
+                else f"relay: waiting for data on UDP {RELAY_PORT}")
+            line = (f"P {lv.power:4.0f} W | C {lv.cadence:3.0f} rpm | "
+                    f"S {lv.speed_kmh / 1.609344:5.1f} mph | HR {lv.heart_rate:3.0f} | "
+                    f"subscriptions {subs} | {src}")
+            print("\r" + line.ljust(120), end="", flush=True)
+
+    def send(self, key, payload: bytes):
+        ch = self.chars.get(key)
+        if ch is None:
+            return
+        self.pm.updateValue_forCharacteristic_onSubscribedCentrals_(nsdata(payload), ch, None)
+
+
+def relay_listener(live: Live) -> None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("0.0.0.0", RELAY_PORT))
+    while True:
+        data, addr = sock.recvfrom(2048)
+        try:
+            m = json.loads(data.decode("utf-8"))
+            live.power = float(m.get("power", 0))
+            live.cadence = float(m.get("cadence", 0))
+            live.speed_kmh = float(m.get("speed_kmh", 0))
+            live.heart_rate = float(m.get("hr", 0))
+            live.last_rx = time.time()
+            live.source = addr[0]
+        except Exception:
+            pass
+
+
+def local_ips() -> list[str]:
+    ips = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ips.add(s.getsockname()[0])
+        s.close()
+    except Exception:
+        pass
+    return sorted(ips) or ["(couldn't detect; see System Settings > Network)"]
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Trainer Bridge Mac Bluetooth sensor")
+    ap.add_argument("mode", choices=["simulate", "relay"])
+    ap.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
+    args = ap.parse_args()
+
+    live = Live()
+    if args.mode == "relay":
+        threading.Thread(target=relay_listener, args=(live,), daemon=True).start()
+        print(f"Listening for data from the Windows PC on UDP port {RELAY_PORT}.")
+        print(f"On Windows run:  run.bat --output relay --relay-host {local_ips()[0]}\n")
+
+    peripheral = Peripheral.alloc().initWithLive_mode_hr_(live, args.mode, not args.no_hr)  # keep a reference
+    try:
+        AppHelper.runConsoleEventLoop(installInterrupt=True)
+    except KeyboardInterrupt:
+        pass
+    print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()

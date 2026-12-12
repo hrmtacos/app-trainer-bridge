@@ -41,7 +41,9 @@ DEFAULT_CONFIG = {
     "regions": {},               # filled in by `calibrate`
     "speed_units": "auto",       # "auto" (read MI/H or KM/H label), "mph", or "kmh"
     "broadcast_hr": True,        # broadcast heart rate if a heart-rate box is calibrated
-    "output": "ble",             # "ble" (Bluetooth), "ant" (USB ANT+ stick), or "both"
+    "output": "ble",             # "ble", "ant" (USB ANT+ stick), "both", or "relay" (to a Mac)
+    "relay_host": "",            # Mac's IP address for "relay" (mac_ble.py relay)
+    "relay_port": 47800,
     "mode": "cps_csc",           # Bluetooth sensor layout: "cps_csc", "cps_only", or "ftms"
     "cps_include_crank": True,   # cadence inside the power meter
     "cps_include_wheel": False,  # speed inside the power meter (some units use it)
@@ -742,6 +744,16 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
     output = str(cfg.get("output", "ble")).lower()
     use_ble = output in ("ble", "both")
     use_ant = output in ("ant", "both")
+    use_relay = output == "relay"
+    relay = None
+    if use_relay:
+        import socket
+        host = str(cfg.get("relay_host") or "").strip()
+        if not host:
+            raise RuntimeError("Relay needs the Mac's IP address: --relay-host 192.168.x.x "
+                               "(mac_ble.py relay prints it).")
+        relay = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(cfg.get("relay_port", 47800))))
+        print(f"Relaying to the Mac at {host}:{relay[1][1]} (UDP).")
 
     ble = None
     bc = wd = None
@@ -759,8 +771,8 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
         wd = asyncio.create_task(ble.watchdog())
         bc = asyncio.create_task(broadcaster(ble, cfg, live))
         print(f"Bluetooth ({cfg['mode']}). On the Edge: Sensors > Add Sensor > Search All.")
-    if not (use_ble or use_ant):
-        raise RuntimeError(f"Unknown output '{output}'. Use ble, ant, or both.")
+    if not (use_ble or use_ant or use_relay):
+        raise RuntimeError(f"Unknown output '{output}'. Use ble, ant, both, or relay.")
     print("Ctrl+C to stop.\n")
 
     filters = make_filters(cfg)
@@ -791,7 +803,17 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
                 live.speed_native = filters["speed"].get(now, stale)
                 live.heart_rate = filters["heart_rate"].get(now, stale)
                 extra = f"OCR {reader.last_ms:3.0f} ms"
+            if relay is not None:
+                try:
+                    relay[0].sendto(json.dumps({
+                        "v": 1, "power": round(live.power), "cadence": round(live.cadence),
+                        "speed_kmh": round(to_kmh(live.speed_native, cfg), 2),
+                        "hr": round(live.heart_rate)}).encode(), relay[1])
+                except OSError as e:
+                    extra = f"relay error: {e} | {extra}"
             if t0 - last_print > 0.5:
+                if relay is not None:
+                    extra = f"Relay -> {relay[1][0]} | {extra}"
                 if ant is not None:
                     extra = f"{ant.status()} | {extra}"
                 print("\r" + status_line(cfg, live, ble, extra).ljust(110), end="", flush=True)
@@ -1053,7 +1075,9 @@ def main() -> None:
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
         p.add_argument("--units", choices=["auto", "mph", "kmh"])
         p.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
-        p.add_argument("--output", choices=["ble", "ant", "both"], help="Bluetooth, ANT+ stick, or both")
+        p.add_argument("--output", choices=["ble", "ant", "both", "relay"],
+                       help="Bluetooth, ANT+ stick, both, or relay to a Mac")
+        p.add_argument("--relay-host", help="Mac IP address for --output relay (saved)")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -1080,6 +1104,11 @@ def main() -> None:
                 cfg["broadcast_hr"] = False
             if getattr(args, "output", None):
                 cfg["output"] = args.output
+            if getattr(args, "relay_host", None):
+                cfg["relay_host"] = args.relay_host
+                saved = load_config()          # remember only the host, not this run's flags
+                saved["relay_host"] = args.relay_host
+                save_config(saved)
             asyncio.run(cmd_run(cfg, simulate=(args.cmd == "simulate")))
     except KeyboardInterrupt:
         print("\nStopped.")

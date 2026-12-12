@@ -27,9 +27,10 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 7. [Speed units (mph / km/h)](#speed-units-mph--kmh)
 8. [Heart rate](#heart-rate)
 9. [ANT+ output (USB stick)](#ant-output-usb-stick)
-10. [Settings](#settings)
-11. [Troubleshooting](#troubleshooting)
-12. [How it works](#how-it-works)
+10. [Mac Bluetooth sensor (experimental)](#mac-bluetooth-sensor-experimental)
+11. [Settings](#settings)
+12. [Troubleshooting](#troubleshooting)
+13. [How it works](#how-it-works)
 
 ---
 
@@ -228,6 +229,43 @@ sensors. Set the Speed sensor's wheel size to **Manual, 2096 mm**. The
 sensor numbers stay the same between runs (saved in `config.json`), so
 the Edge reconnects automatically next time.
 
+## Mac Bluetooth sensor (experimental)
+Garmin Edge units ignore the Bluetooth sensors Windows advertises, but they
+accept sensors advertised by Apple devices. A Mac can broadcast the
+sensors instead, fed by the Windows PC over your home network:
+
+```
+Rouvy + screen reading (Windows PC)  --Wi-Fi/LAN-->  Mac  --Bluetooth-->  Edge
+```
+
+### Setup on the Mac (once)
+1. Download this repo on the Mac and unzip it.
+2. Open **Terminal**, type `cd ` (with a space), drag the unzipped folder
+   into the Terminal window, and press Return.
+3. Run: `bash mac-setup.command`
+
+### Step 1: Test with fake data
+1. On the Mac: `bash mac-simulate.command`
+2. The first time, macOS asks to let Terminal use Bluetooth. Click **Allow**.
+   (If you missed it: System Settings → Privacy & Security → Bluetooth →
+   turn on Terminal, then run it again.)
+3. On the Edge: remove the trainer from Sensors, then **Add Sensor → Search
+   All**. Look for **TrainerBridge** and add the Power, Speed and Heart Rate
+   sensors. Set the Speed sensor's wheel size to **Manual, 2096 mm**.
+4. Numbers should move: about 200 W, 90 rpm, 20 mph, 130 bpm.
+
+### Step 2: Real data from Windows
+1. On the Mac: `bash mac-relay.command`. It prints the Mac's IP address and
+   the exact Windows command to run.
+2. On Windows: `run.bat --output relay --relay-host 192.168.x.x` (the Mac's
+   IP). The address is saved, so next time `run.bat --output relay` is enough.
+3. The Mac's status line shows `relay from <PC address>` once data arrives.
+
+Both computers must be on the same network. If no data arrives, allow
+Python through the Mac's firewall (System Settings → Network → Firewall) and
+check that your router doesn't isolate Wi-Fi clients. Data travels as small
+UDP messages on port 47800, inside your network only.
+
 ## Settings
 `config.json` is created on first run. Close the app before editing it.
 
@@ -235,7 +273,8 @@ the Edge reconnects automatically next time.
 |---|---|---|
 | `speed_units` | `"auto"` | `"auto"` (read from screen), `"mph"`, or `"kmh"` |
 | `broadcast_hr` | `true` | Broadcast heart rate when a heart-rate box is calibrated |
-| `output` | `"ble"` | `"ble"` (Bluetooth), `"ant"` (USB ANT+ stick), or `"both"` |
+| `output` | `"ble"` | `"ble"` (Bluetooth), `"ant"` (USB ANT+ stick), `"both"`, or `"relay"` (to a Mac) |
+| `relay_host` | `""` | The Mac's IP address for relay output |
 | `mode` | `"cps_csc"` | Bluetooth sensors to show (see below) |
 | `wheel_circumference_mm` | `2096` | Must match the speed sensor's wheel size on the Edge |
 | `ocr_hz` | `4` | Screen reads per second |
