@@ -179,6 +179,12 @@ def preprocess(img, binarize: bool = True):
     return ImageOps.expand(out, border=24, fill=255)
 
 
+def is_blank(img, min_std: float = 8.0) -> bool:
+    """True if the crop is (almost) one flat color, e.g. no permission to capture."""
+    import numpy as np
+    return float(np.asarray(img.convert("L")).std()) < min_std
+
+
 def otsu_threshold(a) -> int:
     import numpy as np
     hist = np.bincount(a.ravel(), minlength=256).astype(float)
@@ -442,7 +448,13 @@ class ScreenReader:
         out: dict[str, float | None] = {}
         for m in self.active:
             try:
-                img = preprocess(self.grab(m), self.cfg.get("binarize", True))
+                raw = self.grab(m)
+                if is_blank(raw):
+                    # Nothing but flat color: no number to read (or a capture problem).
+                    self.last_raw[m] = "<blank>"
+                    out[m] = None
+                    continue
+                img = preprocess(raw, self.cfg.get("binarize", True))
                 txt = await self.ocr(img)
             except Exception as e:  # keep going; a single bad frame is fine
                 txt = f"<err {e}>"
@@ -1121,6 +1133,11 @@ async def quick_check(cfg: dict) -> None:
     if "heart_rate" in vals:
         print(f"  Heart:   {vals['heart_rate']}  bpm   (read as '{reader.last_raw['heart_rate'].strip()}')")
     print(f"  Units:   {units_label(cfg)}   (label read as '{reader.last_raw.get('units', '').strip()}')")
+    sizes = ", ".join(f"{m} {reader.grab(m).size[0]}x{reader.grab(m).size[1]}" for m in reader.active)
+    print(f"  Capture: {sizes} pixels")
+    if any(reader.last_raw.get(m) == "<blank>" for m in reader.active):
+        print("  Some boxes captured a blank image. On a Mac this usually means Screen Recording\n"
+              "  permission isn't active yet: quit Terminal (Cmd+Q), reopen it, and try again.")
     print(f"If any are wrong or None, run calibrate again with tighter boxes. Crops are in {DEBUG_DIR}.")
 
 

@@ -250,9 +250,10 @@ On a Mac, the whole app runs on one machine: Rouvy, screen reading
 ### Permissions (asked the first time)
 - **Bluetooth** for Terminal: click Allow.
 - **Screen Recording** for Terminal: System Settings → Privacy & Security →
-  Screen & System Audio Recording → turn on Terminal, then **quit Terminal
-  completely (Cmd+Q) and reopen it**. Without this, the app only sees your
-  wallpaper.
+  Screen & System Audio Recording. If Terminal isn't in the list, click
+  **+**, go to **Applications → Utilities**, and add **Terminal**. Turn it on,
+  then **quit Terminal completely (Cmd+Q) and reopen it**. Without this, the
+  app only sees your wallpaper.
 
 ### Use
 | Step | Command |
