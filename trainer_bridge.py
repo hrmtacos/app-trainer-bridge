@@ -212,7 +212,7 @@ def otsu_threshold(a) -> int:
 _CHAR_FIX = str.maketrans({
     "O": "0", "o": "0", "D": "0", "Q": "0",
     "l": "1", "I": "1", "|": "1", "i": "1", "!": "1",
-    ",": ".", " ": "",
+    ",": ".",
 })
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 
@@ -220,12 +220,25 @@ _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 def parse_number(text: str, metric: str) -> float | None:
     if not text or text.lstrip().startswith("<"):   # "<err ...>", "<blank>"
         return None
-    t = text.strip().translate(_CHAR_FIX)
-    nums = _NUM_RE.findall(t)
+    nums = []
+    for tok in text.split():
+        # A unit printed after the number ("W", "rpm", "mph") may be misread as
+        # letters like "IN" or "l". Only fix look-alike letters in a token that
+        # starts with a real digit (or a look-alike directly followed by one),
+        # and stop at the first letter that isn't a look-alike.
+        if not re.match(r"^[0-9OoDQlIi|!][0-9.,OoDQlIi|!]*", tok) or not any(c.isdigit() for c in tok):
+            continue
+        m = re.match(r"^[0-9.,OoDQlIi|!]+", tok)
+        core = m.group(0).translate(_CHAR_FIX) if m else ""
+        # Look-alikes glued between the number and more letters are part of a
+        # misread unit: "151IN" (151 W) -> "151". A lone "15l" stays 151.
+        tail = re.search(r"(?<=[0-9])[lIi|!]+$", m.group(0)) if m else None
+        if tail and len(tok) > len(m.group(0)):
+            core = core[:-len(tail.group(0))]
+        nums += _NUM_RE.findall(core)
     if not nums:
         return None
-    # Prefer the longest number (units like "W" or "rpm" stay out of it).
-    s = max(nums, key=len)
+    s = nums[0]   # first number in the box; extra tokens are labels or units
     try:
         v = float(s)
     except ValueError:

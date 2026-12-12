@@ -103,8 +103,8 @@ done.
 ![Where to draw the boxes](docs/calibration-example.png)
 
 - **Power:** the big number. Start just right of the lightning bolt and stop
-  before **AVG**. Leave room on the left for 3–4 digits (e.g. `1000 W`); the
-  `W` inside the box is fine.
+  **before the `W`** if you can (the italic `W` is the letter most often
+  misread). Leave room on the left for 3–4 digits (e.g. `1000`).
 - **Speed:** start just right of the speedometer icon and stop before the
   heart icon. Leave room for `25.0`. Don't include the `MI/H` label below.
 - **Cadence:** start just right of the cadence icon. Leave room for `110`.
