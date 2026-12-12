@@ -131,20 +131,28 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
             cps = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1818), True)
             self.chars["cps"] = self._char(0x2A63, N)
             feat = 0x08 | (0x04 if self.cps_wheel else 0)               # crank (+ wheel) data
-            cps.setCharacteristics_([
+            cps_chars = [
                 self.chars["cps"],
                 self._char(0x2A65, R, feat.to_bytes(4, "little")),
                 self._char(0x2A5D, R, bytes([13])),
-            ])
+            ]
+            if self.cps_wheel:
+                # Cycling Power Control Point: required by the spec with wheel data.
+                self.chars["cps_cp"] = self._char(0x2A66, W | I, writable=True)
+                cps_chars.append(self.chars["cps_cp"])
+            cps.setCharacteristics_(cps_chars)
             services.append(cps)
 
         if "speed" in self.sensors:
             csc = CB.CBMutableService.alloc().initWithType_primary_(cbuuid(0x1816), True)
             self.chars["csc"] = self._char(0x2A5B, N)
+            # SC Control Point: required by the spec when wheel data is supported.
+            self.chars["csc_cp"] = self._char(0x2A55, W | I, writable=True)
             csc.setCharacteristics_([
                 self.chars["csc"],
                 self._char(0x2A5C, R, (0x01).to_bytes(2, "little")),   # wheel data supported
                 self._char(0x2A5D, R, bytes([13])),
+                self.chars["csc_cp"],
             ])
             services.append(csc)
 
@@ -201,16 +209,20 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
         pm.respondToRequest_withResult_(request, CB.CBATTErrorSuccess)
 
     def peripheralManager_didReceiveWriteRequests_(self, pm, requests):
-        # FTMS control point: say "success" to everything, change nothing.
-        for req in requests:
-            raw = bytes(req.value() or b"")
-            op = raw[0] if raw else 0
-            print(f"\n[ble] head unit wrote {req.characteristic().UUID()} op=0x{op:02X} (acknowledged, ignored)")
+        # Control points (FTMS, speed, power): acknowledge everything, change nothing.
+        # Response formats: FTMS 0x80, SC Control Point 0x10, Cycling Power CP 0x20.
         pm.respondToRequest_withResult_(requests[0], CB.CBATTErrorSuccess)
         for req in requests:
             raw = bytes(req.value() or b"")
             op = raw[0] if raw else 0
-            self.send("ftms_cp", bytes([0x80, op, 0x01]))
+            uuid = str(req.characteristic().UUID().UUIDString()).upper()
+            print(f"\n[ble] head unit wrote {uuid} op=0x{op:02X} (acknowledged)")
+            if uuid.endswith("2AD9"):
+                self.send("ftms_cp", bytes([0x80, op, 0x01]))
+            elif uuid.endswith("2A55"):
+                self.send("csc_cp", bytes([0x10, op, 0x01]))
+            elif uuid.endswith("2A66"):
+                self.send("cps_cp", bytes([0x20, op, 0x01]))
 
     # ---- data ----
     def tick_(self, timer):
