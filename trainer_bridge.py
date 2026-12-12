@@ -447,6 +447,8 @@ class BlePeripheral:
         print(f"  peripheral role    {prop('is_peripheral_role_supported')}")
         print(f"  extended adverts   {prop('is_extended_advertising_supported')}")
         print(f"  max advert bytes   {prop('max_advertisement_data_length')}")
+        print(f"  PC name (advert)   {os.environ.get('COMPUTERNAME', '?')}"
+              f"{'' if self.cfg.get('adv_name', True) else '  (left out: --no-name)'}")
         print()
         if not adapter.is_peripheral_role_supported:
             raise RuntimeError(
@@ -597,7 +599,9 @@ class BlePeripheral:
         for attempt in range(1, tries + 1):
             params = GattServiceProviderAdvertisingParameters()
             params.is_connectable = True
-            params.is_discoverable = True
+            # discoverable = include the PC's name. Off keeps the advert small
+            # (legacy-size), which some scanners need.
+            params.is_discoverable = bool(self.cfg.get("adv_name", True))
             if self._status(prov) in ("STARTED", "ABORTED", "STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA"):
                 try:
                     prov.stop_advertising()
@@ -1003,6 +1007,7 @@ def main() -> None:
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
         p.add_argument("--units", choices=["auto", "mph", "kmh"])
         p.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
+        p.add_argument("--no-name", action="store_true", help="leave the PC name out of the advert")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -1023,6 +1028,8 @@ def main() -> None:
                 cfg["mode"] = args.mode
             if getattr(args, "no_hr", False):
                 cfg["broadcast_hr"] = False
+            if getattr(args, "no_name", False):
+                cfg["adv_name"] = False
             asyncio.run(cmd_run(cfg, simulate=(args.cmd == "simulate")))
     except KeyboardInterrupt:
         print("\nStopped.")
