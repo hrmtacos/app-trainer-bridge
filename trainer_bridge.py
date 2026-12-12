@@ -213,22 +213,45 @@ _CHAR_FIX = str.maketrans({
     "O": "0", "o": "0", "D": "0", "Q": "0",
     "l": "1", "I": "1", "|": "1", "i": "1", "!": "1",
     ",": ".",
+    "S": "5", "s": "5", "B": "8",
 })
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+# The W unit after Rouvy's power number, as OCR tends to read it.
+_W_LIKE = r"(?:W|w|VV|vv|\\N|\\/\\/|IN|1N|lN|\|N|IV|Vv)"
+_POWER_RE = re.compile(r"([0-9OoDQlIi|!SsB][0-9OoDQlIi|!SsB.,]*?)\s*" + _W_LIKE + r"(?![a-z])")
+
+
+def parse_power(text: str) -> float | None:
+    """Rouvy always prints 'W' right after live power. Take the number in front
+    of the W, so AVG (or anything else in the box) can't be picked up."""
+    for m in _POWER_RE.finditer(text):
+        core = re.sub(r"\s+", "", m.group(1)).translate(_CHAR_FIX)
+        if not any(c.isdigit() for c in core):
+            continue
+        nums = _NUM_RE.findall(core)
+        if nums:
+            return float(int(round(float(nums[-1]))))
+    return None
 
 
 def parse_number(text: str, metric: str) -> float | None:
     if not text or text.lstrip().startswith("<"):   # "<err ...>", "<blank>"
         return None
+    if metric == "power":
+        v = parse_power(text)
+        if v is not None:
+            return v
     nums = []
     for tok in text.split():
         # A unit printed after the number ("W", "rpm", "mph") may be misread as
         # letters like "IN" or "l". Only fix look-alike letters in a token that
         # starts with a real digit (or a look-alike directly followed by one),
         # and stop at the first letter that isn't a look-alike.
-        if not re.match(r"^[0-9OoDQlIi|!][0-9.,OoDQlIi|!]*", tok) or not any(c.isdigit() for c in tok):
+        if not re.match(r"^[0-9OoDQlIi|!SsB][0-9.,OoDQlIi|!SsB]*", tok) or not any(c.isdigit() for c in tok):
             continue
-        m = re.match(r"^[0-9.,OoDQlIi|!]+", tok)
+        m = re.match(r"^[0-9.,OoDQlIi|!SsB]+", tok)
         core = m.group(0).translate(_CHAR_FIX) if m else ""
         # Look-alikes glued between the number and more letters are part of a
         # misread unit: "151IN" (151 W) -> "151". A lone "15l" stays 151.

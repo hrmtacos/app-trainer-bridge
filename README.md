@@ -102,9 +102,10 @@ done.
 ### Where to draw the boxes
 ![Where to draw the boxes](docs/calibration-example.png)
 
-- **Power:** the big number. Start just right of the lightning bolt and stop
-  **before the `W`** if you can (the italic `W` is the letter most often
-  misread). Leave room on the left for 3–4 digits (e.g. `1000`).
+- **Power:** the big number. Start just right of the lightning bolt and
+  include the **`W`**: the app reads the number directly in front of the W,
+  so it ignores AVG even if the box reaches it. Rouvy's power display grows
+  with the number of digits, so leave room on the left for `1000 W`.
 - **Speed:** start just right of the speedometer icon and stop before the
   heart icon. Leave room for `25.0`. Don't include the `MI/H` label below.
 - **Cadence:** start just right of the cadence icon. Leave room for `110`.
