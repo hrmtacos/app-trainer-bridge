@@ -48,8 +48,9 @@ DEFAULT_CONFIG = {
     "notify_hz": 2,
     "stale_seconds": 3.0,        # no good read for this long -> send zeros
     "binarize": True,
-    "limits": {"power": [0, 2500], "cadence": [0, 220], "speed": [0, 120]},
-    "max_jump": {"power": 900, "cadence": 70, "speed": 25},
+    # Speed limits are in mph; they're converted automatically for km/h.
+    "limits": {"power": [0, 2500], "cadence": [0, 220], "speed": [0, 80]},
+    "max_jump": {"power": 900, "cadence": 70, "speed": 15},
 }
 
 METRICS = ("power", "cadence", "speed")
@@ -75,6 +76,21 @@ def load_config() -> dict:
 def save_config(cfg: dict) -> None:
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
+
+
+def is_kmh(cfg: dict) -> bool:
+    return str(cfg.get("speed_units", "mph")).lower().replace("/", "") in ("kmh", "kph", "km")
+
+
+def make_filters(cfg: dict) -> dict:
+    out = {}
+    for m in METRICS:
+        lo, hi = cfg["limits"][m]
+        jump = cfg["max_jump"][m]
+        if m == "speed" and is_kmh(cfg):
+            lo, hi, jump = lo * 1.609344, hi * 1.609344, jump * 1.609344
+        out[m] = MetricFilter(lo, hi, jump)
+    return out
 
 
 def set_dpi_aware() -> None:
@@ -513,8 +529,8 @@ class Live:
     speed_native: float = 0.0  # in the units Rouvy shows
 
 
-def to_kmh(v: float, units: str) -> float:
-    return v * 1.609344 if units.lower().startswith("mph") else v
+def to_kmh(v: float, cfg: dict) -> float:
+    return v if is_kmh(cfg) else v * 1.609344
 
 
 async def broadcaster(ble: BlePeripheral, cfg: dict, live: Live) -> None:
@@ -530,7 +546,7 @@ async def broadcaster(ble: BlePeripheral, cfg: dict, live: Live) -> None:
         now = time.perf_counter()
         dt = now - last
         last = now
-        kmh = to_kmh(live.speed_native, cfg["speed_units"])
+        kmh = to_kmh(live.speed_native, cfg)
         wheel_rps = (kmh / 3.6) / circ_m if circ_m > 0 else 0
         crank_rps = live.cadence / 60.0
         wheel_cps.update(wheel_rps, now, dt)
@@ -551,7 +567,7 @@ async def broadcaster(ble: BlePeripheral, cfg: dict, live: Live) -> None:
 
 
 def status_line(cfg, live, ble, extra="") -> str:
-    u = "mph" if cfg["speed_units"].lower().startswith("mph") else "km/h"
+    u = "km/h" if is_kmh(cfg) else "mph"
     parts = [f"P {live.power:4.0f} W", f"C {live.cadence:3.0f} rpm", f"S {live.speed_native:5.1f} {u}"]
     if ble is not None:
         if cfg["mode"] == "ftms":
@@ -574,8 +590,7 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
     print(f"Broadcasting ({cfg['mode']}). On the Edge: Sensors > Add Sensor > search.")
     print("Ctrl+C to stop.\n")
 
-    filters = {m: MetricFilter(cfg["limits"][m][0], cfg["limits"][m][1], cfg["max_jump"][m])
-               for m in METRICS}
+    filters = make_filters(cfg)
     bc = asyncio.create_task(broadcaster(ble, cfg, live))
     period = 1.0 / max(1.0, float(cfg.get("ocr_hz", 4)))
     t_start = time.perf_counter()
@@ -587,7 +602,7 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
                 t = t0 - t_start
                 live.power = 200 + 40 * math.sin(t / 10)
                 live.cadence = 90 + 5 * math.sin(t / 7)
-                live.speed_native = 20.0 if cfg["speed_units"] == "mph" else 32.0
+                live.speed_native = 32.0 if is_kmh(cfg) else 20.0
                 extra = "SIMULATED"
             else:
                 vals = await reader.read_all()
@@ -743,7 +758,23 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
     cfg["monitor"] = mon_idx
     save_config(cfg)
     print(f"Saved regions to {CONFIG_PATH}.")
-    print("Next: run test-ocr.bat while Rouvy is showing numbers.")
+    try:
+        asyncio.run(quick_check(cfg))
+    except Exception as e:
+        print(f"(Couldn't run the reading check: {e})")
+    print("Next: run test-ocr.bat during a ride to watch the readings live.")
+
+
+async def quick_check(cfg: dict) -> None:
+    reader = ScreenReader(cfg)
+    reader.save_debug()
+    vals = await reader.read_all()
+    u = "km/h" if is_kmh(cfg) else "mph"
+    print("\nReading check (should match the screen right now):")
+    print(f"  Power:   {vals['power']}  W     (read as '{reader.last_raw['power'].strip()}')")
+    print(f"  Cadence: {vals['cadence']}  rpm   (read as '{reader.last_raw['cadence'].strip()}')")
+    print(f"  Speed:   {vals['speed']}  {u}   (read as '{reader.last_raw['speed'].strip()}')")
+    print(f"If any are wrong or None, run calibrate again with tighter boxes. Crops are in {DEBUG_DIR}.")
 
 
 # --------------------------------------------------------------------------
@@ -757,18 +788,23 @@ def main() -> None:
     c = sub.add_parser("calibrate", help="mark where power/cadence/speed are on screen")
     c.add_argument("--delay", type=int, default=5, help="seconds before screenshot")
     c.add_argument("--monitor", type=int, help="monitor number (1 = primary)")
+    c.add_argument("--units", choices=["mph", "kmh"], help="speed units Rouvy shows (saved)")
     t = sub.add_parser("test-ocr", help="print readings without Bluetooth")
     t.add_argument("--seconds", type=float, default=30)
+    t.add_argument("--units", choices=["mph", "kmh"])
     sub.add_parser("simulate", help="broadcast fake data to test pairing")
     r = sub.add_parser("run", help="read Rouvy and broadcast")
     for p in (r, sub.choices["simulate"]):
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
+        p.add_argument("--units", choices=["mph", "kmh"])
     args = ap.parse_args()
 
     cfg = load_config()
     if not CONFIG_PATH.exists():
         save_config(cfg)
 
+    if getattr(args, "units", None):
+        cfg["speed_units"] = args.units
     try:
         if args.cmd == "calibrate":
             if args.monitor:
