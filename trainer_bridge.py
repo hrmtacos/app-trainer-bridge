@@ -135,7 +135,7 @@ def make_filters(cfg: dict) -> dict:
         jump = cfg["max_jump"][m]
         if m == "speed" and is_kmh(cfg):
             lo, hi, jump = lo * 1.609344, hi * 1.609344, jump * 1.609344
-        out[m] = MetricFilter(lo, hi, jump)
+        out[m] = MetricFilter(lo, hi, jump, drop_guard=(m == "power"))
     return out
 
 
@@ -278,13 +278,32 @@ class MetricFilter:
     lo: float
     hi: float
     max_jump: float
+    drop_guard: bool = False   # power: distrust readings that lost digits
     value: float | None = None
     last_good: float = 0.0
     pending: float | None = None
+    drop_seen: int = 0
 
     def push(self, v: float | None, now: float) -> None:
         if v is None or not (self.lo <= v <= self.hi):
             return
+        if (self.drop_guard and self.value is not None and self.value >= 40
+                and v < 0.5 * self.value
+                and len(str(int(v))) < len(str(int(self.value)))):
+            # e.g. 142 read as 2 or 133 read as 33: OCR dropped leading digits.
+            # A real drop (stopping, coasting) is accepted once it holds for
+            # 3 frames in a row (~0.75 s at 4 reads/s).
+            if self.pending is not None and abs(v - self.pending) <= max(5.0, 0.15 * self.pending):
+                self.drop_seen += 1
+            else:
+                self.pending, self.drop_seen = v, 1
+            if self.drop_seen < 3:
+                return
+            self.pending, self.drop_seen = None, 0
+            self.value = v
+            self.last_good = now
+            return
+        self.drop_seen = 0
         if self.value is not None and abs(v - self.value) > self.max_jump:
             # Big jump: only accept if the next frame agrees (kills OCR glitches).
             if self.pending is not None and abs(v - self.pending) <= max(3.0, 0.1 * abs(v)):
