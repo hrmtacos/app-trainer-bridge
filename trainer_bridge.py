@@ -419,6 +419,7 @@ class BlePeripheral:
         self.cfg = cfg
         self.heart_rate = heart_rate
         self.providers = []
+        self._uuids: dict[str, int] = {}
         self.chars: dict[str, object] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self.adv_status: dict[str, str] = {}
@@ -432,6 +433,20 @@ class BlePeripheral:
             raise RuntimeError("No Bluetooth adapter found (is Bluetooth turned on?).")
         if not adapter.is_low_energy_supported:
             raise RuntimeError("This Bluetooth adapter doesn't support Bluetooth LE.")
+        def prop(name):
+            try:
+                return getattr(adapter, name)
+            except Exception:
+                return "n/a"
+        addr = prop("bluetooth_address")
+        addr_s = ":".join(f"{(addr >> (8 * i)) & 0xFF:02X}" for i in range(5, -1, -1)) if isinstance(addr, int) else addr
+        print("Bluetooth adapter:")
+        print(f"  address            {addr_s}")
+        print(f"  low energy         {prop('is_low_energy_supported')}")
+        print(f"  peripheral role    {prop('is_peripheral_role_supported')}")
+        print(f"  extended adverts   {prop('is_extended_advertising_supported')}")
+        print(f"  max advert bytes   {prop('max_advertisement_data_length')}")
+        print()
         if not adapter.is_peripheral_role_supported:
             raise RuntimeError(
                 "This Bluetooth adapter can't act as a sensor (no peripheral role). "
@@ -458,6 +473,7 @@ class BlePeripheral:
             raise RuntimeError(f"Couldn't create {name} service: {res.error.name}")
         prov = res.service_provider
         self.providers.append((name, prov))
+        self._uuids[name] = uuid16
         return prov
 
     async def _char(self, service, uuid16: int, props, static: bytes | None = None):
@@ -556,7 +572,10 @@ class BlePeripheral:
             def on_status(sender, args, name=name):
                 st = args.status.name
                 err = args.error.name if args.error is not None else ""
-                self.adv_status[name] = st if err in ("", "SUCCESS") else f"{st}/{err}"
+                val = st if err in ("", "SUCCESS") else f"{st}/{err}"
+                if self.adv_status.get(name) != val:
+                    print(f"\n[ble] {name} advertising: {val}")
+                self.adv_status[name] = val
 
             prov.add_advertisement_status_changed(on_status)
             try:
@@ -564,6 +583,8 @@ class BlePeripheral:
             except TypeError:
                 prov.start_advertising_with_parameters(params)
             self.adv_status[name] = "starting"
+            print(f"[ble] {name} service (0x{self._uuids[name]:04X}): advertising requested, "
+                  f"status now {prov.advertisement_status.name}")
 
     def stop(self) -> None:
         for _, prov in self.providers:
