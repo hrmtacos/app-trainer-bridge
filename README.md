@@ -1,6 +1,6 @@
 # Trainer Bridge
 
-Reads **power, cadence and speed** off the Rouvy screen on a Windows PC and
+Reads **power, cadence, speed and heart rate** off the Rouvy screen on a Windows PC and
 broadcasts them as standard Bluetooth sensors that a Garmin Edge (or any
 head unit) can pair with.
 
@@ -24,9 +24,10 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 5. [Step 3: Check the readings](#step-3-check-the-readings)
 6. [Step 4: Ride](#step-4-ride)
 7. [Speed units (mph / km/h)](#speed-units-mph--kmh)
-8. [Settings](#settings)
-9. [Troubleshooting](#troubleshooting)
-10. [How it works](#how-it-works)
+8. [Heart rate](#heart-rate)
+9. [Settings](#settings)
+10. [Troubleshooting](#troubleshooting)
+11. [How it works](#how-it-works)
 
 ---
 
@@ -54,19 +55,22 @@ Do this first, without Rouvy, to confirm your PC's Bluetooth and your head
 unit get along.
 
 1. Double-click **`simulate.bat`**. It broadcasts made-up numbers:
-   about 200 W, 90 rpm, 20 mph.
+   about 200 W, 90 rpm, 20 mph, 130 bpm.
 2. On the Edge, **remove your trainer** from the sensor list
    (Menu → Sensors → the trainer → Remove). Otherwise the Edge keeps
    connecting to the trainer directly.
 3. On the Edge: **Menu → Sensors → Add Sensor → Search All.**
-   Two sensors appear, named after your PC's Bluetooth name:
+   Sensors appear named after your PC's Bluetooth name:
    - a **Power** sensor → add it
    - a **Speed** sensor → add it
+   - a **Heart Rate** sensor → add it only if you want heart rate from the
+     bridge (see [Heart rate](#heart-rate))
 4. Open the Speed sensor's settings and set **Wheel Size → Manual → 2096 mm**.
    (The bridge does its speed math with 2096 mm; if the Edge uses a
    different size, your speed will be off by the same ratio.)
 5. Start an indoor ride on the Edge. Power should swing between about
-   160 and 240 W, cadence about 85–95 rpm, speed 20 mph.
+   160 and 240 W, cadence about 85–95 rpm, speed 20 mph, heart rate
+   about 120–140 bpm.
 
 The window shows `Power: connected | Speed: connected` once the Edge is
 paired. Close the window to stop.
@@ -78,13 +82,15 @@ The app needs to know where on the screen Rouvy shows each number.
    full screen or maximized, the way you normally ride.
 2. Double-click **`calibrate.bat`**. You have **5 seconds** to switch to Rouvy.
 3. The screen freezes on a screenshot. Drag a box around each number, in
-   this order: **POWER → CADENCE → SPEED**. The banner at the top tells
-   you which one is next.
+   this order: **POWER → CADENCE → SPEED → HEART RATE**. The banner at the
+   top tells you which one is next. Heart rate is optional: press **S** to
+   skip it.
 4. Press **Enter** to save. **Backspace** redoes the last box,
    **Esc** cancels.
 
-The app immediately reads each box once and prints what it got. If all
-three match the screen, you're done.
+The app immediately reads each box once and prints what it got, including
+whether it detected mph or km/h. If everything matches the screen, you're
+done.
 
 ### Where to draw the boxes
 ![Where to draw the boxes](docs/calibration-example.png)
@@ -96,6 +102,8 @@ three match the screen, you're done.
   heart icon. Leave room for `25.0`. Don't include the `MI/H` label below.
 - **Cadence:** start just right of the cadence icon. Leave room for `110`.
   Don't include the `RPM` label below.
+- **Heart rate (optional):** start just right of the heart icon. Leave room
+  for `180`. Don't include the `BPM` label below.
 
 **The one rule: no icons inside a box.** In testing, a speed box that
 included the speedometer icon read `13.6` as `713.8`. Extra empty space
@@ -110,7 +118,7 @@ moves the dashboard.
 2. Double-click **`test-ocr.bat`**. For 30 seconds it prints what it reads,
    twice a second, without using Bluetooth:
    ```
-   power=245.0  cadence=88.0  speed=21.4    [raw: power='245W'  cadence='88'  speed='21.4']  31 ms
+   power=245.0  cadence=88.0  speed=21.4  heart_rate=142.0  units=mph (auto)    [raw: ...]  31 ms
    ```
 3. Compare against Rouvy. If one is wrong, re-run calibrate with a better
    box for that number.
@@ -126,7 +134,7 @@ crop, `*_ocr.png` is the cleaned-up image the text reader gets.
 
 The window shows a live status line:
 ```
-P  245 W | C  88 rpm | S  21.4 mph | Power: connected | Speed: connected | OCR  31 ms
+P  245 W | C  88 rpm | S  21.4 mph (auto) | HR 142 | Power: connected | Speed: connected | HR: connected | OCR  31 ms
 ```
 
 **Keep Rouvy visible.** The app reads pixels, so another window on top of
@@ -138,22 +146,50 @@ shows 0 instead of a frozen number.
 Garmin Connect, you'll get the ride twice. Pick one to keep.
 
 ## Speed units (mph / km/h)
-**mph is the default.** If Rouvy shows **km/h**, tell the app once:
+**Automatic by default.** The app reads the label under the speed number
+(`MI/H` or `KM/H`) when it starts and every 5 seconds after that, and
+adjusts on its own. If you switch units in Rouvy mid-ride, the bridge
+follows within about 5 seconds. Until it reads the label for the first
+time, it assumes mph.
 
-- Run calibrate with the option: open a Command Prompt in the folder and run
-  `calibrate.bat --units kmh` (this saves it), **or**
-- Edit `config.json` and set `"speed_units": "kmh"`.
+The status line shows `mph (auto)` or `km/h (auto)` so you can see what it
+detected. The label box is worked out from your speed box (right below
+it), so there's nothing extra to calibrate.
 
-To switch back, use `--units mph` or set `"speed_units": "mph"`. The Edge
-displays speed in whatever units the Edge itself is set to; this setting only
-tells the bridge how to read Rouvy's number.
+**To force one unit** (if auto ever guesses wrong):
+- `calibrate.bat --units mph` or `calibrate.bat --units kmh` (saved), or
+- set `"speed_units"` in `config.json` to `"mph"` or `"kmh"`.
+
+Use `--units auto` or `"speed_units": "auto"` to go back to automatic.
+
+The Edge shows speed in whatever units the Edge itself is set to; this
+setting only tells the bridge how to read Rouvy's number.
+
+## Heart rate
+If you calibrated a heart-rate box, the bridge also broadcasts a standard
+Bluetooth **Heart Rate** sensor with the number Rouvy shows. Add it on the
+Edge like the other sensors.
+
+**When to use it, and when not to:**
+- **Use it** if your strap only allows one Bluetooth connection and Rouvy
+  is using it.
+- **Pair the strap directly instead** if it does ANT+ or multiple Bluetooth
+  connections (most Garmin, Wahoo and Polar straps do). The strap sends
+  beat-to-beat (R-R) timing that the bridge can't send, which some Garmin features use (such as
+  HRV logging). Screen reading also adds up to a second of delay.
+
+If Rouvy shows no heart rate (`--` or blank), the bridge sends nothing, so
+the Edge shows no heart rate rather than a wrong one. To turn heart rate
+off, set `"broadcast_hr": false` in `config.json` or re-run calibrate and
+press **S** at the heart-rate step.
 
 ## Settings
 `config.json` is created on first run. Close the app before editing it.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `speed_units` | `"mph"` | Units Rouvy shows: `"mph"` or `"kmh"` |
+| `speed_units` | `"auto"` | `"auto"` (read from screen), `"mph"`, or `"kmh"` |
+| `broadcast_hr` | `true` | Broadcast heart rate when a heart-rate box is calibrated |
 | `mode` | `"cps_csc"` | Bluetooth sensors to show (see below) |
 | `wheel_circumference_mm` | `2096` | Must match the speed sensor's wheel size on the Edge |
 | `ocr_hz` | `4` | Screen reads per second |
@@ -194,6 +230,16 @@ from the Edge's sensors.
 The Edge's wheel size for the speed sensor isn't 2096 mm. Set it to
 **Manual, 2096**.
 
+**Speed units detected wrong**
+Look at `debug\units_raw.png` (made by `test-ocr.bat`). It should show the
+`MI/H` or `KM/H` label. If it doesn't, force the units with
+`calibrate.bat --units mph` (or `kmh`).
+
+**No heart rate on the Edge**
+Check that heart rate shows in Rouvy, that you drew a heart-rate box during
+calibrate (the status line shows `HR --` if it can't read one), and that
+the bridge's Heart Rate sensor is added on the Edge.
+
 **A reading is wrong, jumps around, or shows 0**
 Run `test-ocr.bat` and look at the `debug\*_raw.png` crops. Usually the box
 includes an icon or label, or Rouvy's layout changed. Re-run calibrate.
@@ -213,7 +259,8 @@ The bridge sends whatever number Rouvy displays. If Rouvy averages its
 displayed power, the Edge records that average.
 
 ## How it works
-1. Captures the screen boxes you marked, about 4 times a second.
+1. Captures the screen boxes you marked, about 4 times a second, plus the
+   speed units label every 5 seconds.
 2. Cleans each crop (enlarges it, boosts contrast, makes it black text on
    white) and reads it with Windows' built-in text recognition.
 3. Throws out impossible values and single-frame jumps.
@@ -221,6 +268,7 @@ displayed power, the Edge records that average.
    - **Cycling Power Service** (0x1818): power + cadence
    - **Cycling Speed and Cadence** (0x1816): speed, sent as wheel turns on a
      2096 mm wheel
+   - **Heart Rate** (0x180D): heart rate, if calibrated
    - or, in `ftms` mode, **Fitness Machine Service** (0x1826) with all three
 
 ## License

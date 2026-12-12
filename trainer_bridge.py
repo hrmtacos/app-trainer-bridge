@@ -7,6 +7,7 @@ re-broadcasts them as standard Bluetooth LE sensors that a Garmin Edge
 
   * Cycling Power Service (0x1818)  -> power + cadence
   * Cycling Speed & Cadence (0x1816) -> speed
+  * Heart Rate (0x180D)              -> heart rate (optional)
   * or, in "ftms" mode, one FTMS smart trainer (0x1826) carrying all three
 
 Commands:
@@ -38,7 +39,8 @@ DEBUG_DIR = APP_DIR / "debug"
 DEFAULT_CONFIG = {
     "monitor": 1,                # mss monitor index: 1 = primary display
     "regions": {},               # filled in by `calibrate`
-    "speed_units": "mph",        # what Rouvy shows: "mph" or "kmh"
+    "speed_units": "auto",       # "auto" (read MI/H or KM/H label), "mph", or "kmh"
+    "broadcast_hr": True,        # broadcast heart rate if a heart-rate box is calibrated
     "mode": "cps_csc",           # "cps_csc", "cps_only", or "ftms"
     "cps_include_crank": True,   # cadence inside the power meter
     "cps_include_wheel": False,  # speed inside the power meter (some units use it)
@@ -49,11 +51,13 @@ DEFAULT_CONFIG = {
     "stale_seconds": 3.0,        # no good read for this long -> send zeros
     "binarize": True,
     # Speed limits are in mph; they're converted automatically for km/h.
-    "limits": {"power": [0, 2500], "cadence": [0, 220], "speed": [0, 80]},
-    "max_jump": {"power": 900, "cadence": 70, "speed": 15},
+    "limits": {"power": [0, 2500], "cadence": [0, 220], "speed": [0, 80], "heart_rate": [30, 230]},
+    "max_jump": {"power": 900, "cadence": 70, "speed": 15, "heart_rate": 40},
 }
 
-METRICS = ("power", "cadence", "speed")
+METRICS = ("power", "cadence", "speed")          # required
+OPTIONAL = ("heart_rate",)                       # calibrated only if you want it
+ALL_METRICS = METRICS + OPTIONAL
 
 
 # --------------------------------------------------------------------------
@@ -75,16 +79,54 @@ def load_config() -> dict:
 
 def save_config(cfg: dict) -> None:
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
+        json.dump({k: v for k, v in cfg.items() if not k.startswith("_")}, f, indent=2)
+
+
+def current_units(cfg: dict) -> str:
+    """'mph' or 'kmh'. In auto mode, whatever was last read off screen (mph until then)."""
+    u = str(cfg.get("speed_units", "auto")).lower().replace("/", "")
+    if u in ("kmh", "kph", "km"):
+        return "kmh"
+    if u == "mph":
+        return "mph"
+    return cfg.get("_detected_units") or "mph"
 
 
 def is_kmh(cfg: dict) -> bool:
-    return str(cfg.get("speed_units", "mph")).lower().replace("/", "") in ("kmh", "kph", "km")
+    return current_units(cfg) == "kmh"
+
+
+def units_label(cfg: dict) -> str:
+    u = "km/h" if is_kmh(cfg) else "mph"
+    if str(cfg.get("speed_units", "auto")).lower() == "auto":
+        u += " (auto)" if cfg.get("_detected_units") else " (auto, not read yet)"
+    return u
+
+
+def parse_units(text: str) -> str | None:
+    t = (text or "").upper().replace(" ", "").replace("0", "O")
+    if "KM" in t or "KPH" in t:
+        return "kmh"
+    if any(x in t for x in ("MI", "ML", "M1", "M|", "MPH")):
+        return "mph"
+    return None
+
+
+def units_region(cfg: dict) -> dict | None:
+    """Where the MI/H / KM/H label is: right under the speed number, a bit wider."""
+    if cfg.get("units_region"):
+        return cfg["units_region"]
+    r = (cfg.get("regions") or {}).get("speed")
+    if not r:
+        return None
+    pad = int(r["width"] * 0.15)
+    return {"left": r["left"] - pad, "top": r["top"] + r["height"],
+            "width": r["width"] + 2 * pad, "height": max(10, int(r["height"] * 0.75))}
 
 
 def make_filters(cfg: dict) -> dict:
     out = {}
-    for m in METRICS:
+    for m in ALL_METRICS:
         lo, hi = cfg["limits"][m]
         jump = cfg["max_jump"][m]
         if m == "speed" and is_kmh(cfg):
@@ -279,6 +321,11 @@ def ftms_indoor_bike_data(speed_kmh: float, cadence: float, power: int) -> bytes
     )
 
 
+def hr_measurement(bpm: float) -> bytes:
+    # flags 0x00: 8-bit bpm, no contact/energy/RR fields
+    return bytes([0x00, max(0, min(255, int(round(bpm))))])
+
+
 def u16(x: int) -> uuid.UUID:
     return uuid.UUID(f"0000{x:04x}-0000-1000-8000-00805f9b34fb")
 
@@ -307,12 +354,13 @@ class ScreenReader:
         missing = [m for m in METRICS if m not in self.regions]
         if missing:
             raise RuntimeError(f"No screen region for {missing}. Run calibrate first.")
+        self.active = [m for m in ALL_METRICS if m in self.regions]
         self.last_raw: dict[str, str] = {}
         self.last_ms = 0.0
 
     def grab(self, metric: str):
         from PIL import Image
-        r = self.regions[metric]
+        r = units_region(self.cfg) if metric == "units" else self.regions[metric]
         shot = self.sct.grab({"left": r["left"], "top": r["top"],
                               "width": r["width"], "height": r["height"]})
         return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
@@ -331,7 +379,7 @@ class ScreenReader:
     async def read_all(self) -> dict[str, float | None]:
         t0 = time.perf_counter()
         out: dict[str, float | None] = {}
-        for m in METRICS:
+        for m in self.active:
             try:
                 img = preprocess(self.grab(m), self.cfg.get("binarize", True))
                 txt = await self.ocr(img)
@@ -342,9 +390,21 @@ class ScreenReader:
         self.last_ms = (time.perf_counter() - t0) * 1000
         return out
 
+    async def detect_units(self) -> str | None:
+        """Read the MI/H or KM/H label under the speed number."""
+        if units_region(self.cfg) is None:
+            return None
+        try:
+            txt = await self.ocr(preprocess(self.grab("units"), self.cfg.get("binarize", True)))
+        except Exception:
+            return None
+        self.last_raw["units"] = txt
+        return parse_units(txt)
+
     def save_debug(self) -> None:
         DEBUG_DIR.mkdir(exist_ok=True)
-        for m in METRICS:
+        names = list(self.active) + (["units"] if units_region(self.cfg) else [])
+        for m in names:
             raw = self.grab(m)
             raw.save(DEBUG_DIR / f"{m}_raw.png")
             preprocess(raw, self.cfg.get("binarize", True)).save(DEBUG_DIR / f"{m}_ocr.png")
@@ -355,8 +415,9 @@ class ScreenReader:
 # --------------------------------------------------------------------------
 
 class BlePeripheral:
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, heart_rate: bool = False):
         self.cfg = cfg
+        self.heart_rate = heart_rate
         self.providers = []
         self.chars: dict[str, object] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -385,6 +446,8 @@ class BlePeripheral:
             await self._add_ftms()
         if not self.providers:
             raise RuntimeError(f"Unknown mode '{mode}'.")
+        if self.heart_rate:
+            await self._add_hr()
 
     # -- helpers --
     async def _service(self, name: str, uuid16: int):
@@ -435,6 +498,14 @@ class BlePeripheral:
         self.chars["csc_meas"] = await self._char(svc, 0x2A5B, P.NOTIFY)
         await self._char(svc, 0x2A5C, P.READ, struct.pack("<H", feat))
         await self._char(svc, 0x2A5D, P.READ, bytes([13]))
+
+    async def _add_hr(self):
+        from winrt.windows.devices.bluetooth.genericattributeprofile import (
+            GattCharacteristicProperties as P)
+        prov = await self._service("Heart Rate", 0x180D)
+        svc = prov.service
+        self.chars["hr_meas"] = await self._char(svc, 0x2A37, P.NOTIFY)
+        await self._char(svc, 0x2A38, P.READ, bytes([1]))  # body location: chest
 
     async def _add_ftms(self):
         from winrt.windows.devices.bluetooth.genericattributeprofile import (
@@ -527,6 +598,7 @@ class Live:
     power: float = 0.0
     cadence: float = 0.0
     speed_native: float = 0.0  # in the units Rouvy shows
+    heart_rate: float = 0.0    # 0 = no reading (nothing is sent)
 
 
 def to_kmh(v: float, cfg: dict) -> float:
@@ -564,11 +636,15 @@ async def broadcaster(ble: BlePeripheral, cfg: dict, live: Live) -> None:
                 crank if cfg.get("csc_include_crank") else None))
         if mode == "ftms":
             await ble.notify("ftms_data", ftms_indoor_bike_data(kmh, live.cadence, int(live.power)))
+        if live.heart_rate > 0:
+            await ble.notify("hr_meas", hr_measurement(live.heart_rate))
 
 
 def status_line(cfg, live, ble, extra="") -> str:
-    u = "km/h" if is_kmh(cfg) else "mph"
-    parts = [f"P {live.power:4.0f} W", f"C {live.cadence:3.0f} rpm", f"S {live.speed_native:5.1f} {u}"]
+    parts = [f"P {live.power:4.0f} W", f"C {live.cadence:3.0f} rpm",
+             f"S {live.speed_native:5.1f} {units_label(cfg)}"]
+    if ble is None or ble.heart_rate:
+        parts.append(f"HR {live.heart_rate:3.0f}" if live.heart_rate > 0 else "HR --")
     if ble is not None:
         if cfg["mode"] == "ftms":
             parts.append(f"Edge: {'connected' if ble.clients('ftms_data') else 'waiting'}")
@@ -576,6 +652,8 @@ def status_line(cfg, live, ble, extra="") -> str:
             parts.append(f"Power: {'connected' if ble.clients('cps_meas') else 'waiting'}")
             if cfg["mode"] == "cps_csc":
                 parts.append(f"Speed: {'connected' if ble.clients('csc_meas') else 'waiting'}")
+        if ble.heart_rate:
+            parts.append(f"HR: {'connected' if ble.clients('hr_meas') else 'waiting'}")
     if extra:
         parts.append(extra)
     return " | ".join(parts)
@@ -584,7 +662,9 @@ def status_line(cfg, live, ble, extra="") -> str:
 async def cmd_run(cfg: dict, simulate: bool = False) -> None:
     live = Live()
     reader = None if simulate else ScreenReader(cfg)
-    ble = BlePeripheral(cfg)
+    want_hr = bool(cfg.get("broadcast_hr", True)) and (
+        simulate or "heart_rate" in (cfg.get("regions") or {}))
+    ble = BlePeripheral(cfg, heart_rate=want_hr)
     await ble.start()
     ble.advertise()
     print(f"Broadcasting ({cfg['mode']}). On the Edge: Sensors > Add Sensor > search.")
@@ -595,6 +675,7 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
     period = 1.0 / max(1.0, float(cfg.get("ocr_hz", 4)))
     t_start = time.perf_counter()
     last_print = 0.0
+    units = UnitsWatcher(cfg)
     try:
         while True:
             t0 = time.perf_counter()
@@ -603,16 +684,20 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
                 live.power = 200 + 40 * math.sin(t / 10)
                 live.cadence = 90 + 5 * math.sin(t / 7)
                 live.speed_native = 32.0 if is_kmh(cfg) else 20.0
+                live.heart_rate = 130 + 10 * math.sin(t / 15)
                 extra = "SIMULATED"
             else:
+                if await units.maybe_check(reader):
+                    filters["speed"] = make_filters(cfg)["speed"]  # units changed
                 vals = await reader.read_all()
                 now = time.perf_counter()
-                for m in METRICS:
+                for m in reader.active:
                     filters[m].push(vals[m], now)
                 stale = float(cfg.get("stale_seconds", 3.0))
                 live.power = filters["power"].get(now, stale)
                 live.cadence = filters["cadence"].get(now, stale)
                 live.speed_native = filters["speed"].get(now, stale)
+                live.heart_rate = filters["heart_rate"].get(now, stale)
                 extra = f"OCR {reader.last_ms:3.0f} ms"
             if t0 - last_print > 0.5:
                 print("\r" + status_line(cfg, live, ble, extra).ljust(110), end="", flush=True)
@@ -623,16 +708,52 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
         ble.stop()
 
 
+class UnitsWatcher:
+    """In auto mode, re-reads the MI/H / KM/H label every few seconds.
+    Switches only after two reads in a row agree. Returns True on a change."""
+
+    def __init__(self, cfg: dict, every: float = 5.0):
+        self.cfg = cfg
+        self.every = every
+        self.next_check = 0.0
+        self.candidate: str | None = None
+
+    async def maybe_check(self, reader: "ScreenReader", force: bool = False) -> bool:
+        if str(self.cfg.get("speed_units", "auto")).lower() != "auto":
+            return False
+        now = time.perf_counter()
+        if not force and now < self.next_check:
+            return False
+        u = await reader.detect_units()
+        if u is None:
+            self.next_check = now + 1.0
+            return False
+        if self.cfg.get("_detected_units") is None or u == self.candidate:
+            self.next_check = now + self.every
+            changed = self.cfg.get("_detected_units") != u
+            self.cfg["_detected_units"] = u
+            self.candidate = u
+            return changed
+        self.candidate = u          # disagrees with current: confirm on next read
+        self.next_check = now + 1.0
+        return False
+
+
 async def cmd_test_ocr(cfg: dict, seconds: float) -> None:
     reader = ScreenReader(cfg)
     reader.save_debug()
-    print(f"Saved crops to {DEBUG_DIR} (*_raw.png = what it sees, *_ocr.png = what OCR gets)\n")
+    units = UnitsWatcher(cfg, every=2.0)
+    print(f"Saved crops to {DEBUG_DIR} (*_raw.png = what it sees, *_ocr.png = what OCR gets)")
+    if "heart_rate" not in reader.active:
+        print("Heart rate: not calibrated (optional).")
+    print()
     end = time.perf_counter() + seconds
     while time.perf_counter() < end:
+        await units.maybe_check(reader)
         vals = await reader.read_all()
-        raw = "  ".join(f"{m}='{reader.last_raw[m].strip()}'" for m in METRICS)
-        got = "  ".join(f"{m}={vals[m]}" for m in METRICS)
-        print(f"{got}    [raw: {raw}]  {reader.last_ms:.0f} ms")
+        raw = "  ".join(f"{m}='{reader.last_raw[m].strip()}'" for m in reader.active)
+        got = "  ".join(f"{m}={vals[m]}" for m in reader.active)
+        print(f"{got}  units={units_label(cfg)}    [raw: {raw}]  {reader.last_ms:.0f} ms")
         await asyncio.sleep(0.5)
 
 
@@ -669,9 +790,9 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
     tkimg = ImageTk.PhotoImage(img)
     canvas.create_image(0, 0, image=tkimg, anchor="nw")
 
-    order = list(METRICS)
-    colors = {"power": "#ff3b30", "cadence": "#34c759", "speed": "#0a84ff"}
-    labels = {"power": "POWER", "cadence": "CADENCE", "speed": "SPEED"}
+    order = list(ALL_METRICS)
+    colors = {"power": "#ff3b30", "cadence": "#34c759", "speed": "#0a84ff", "heart_rate": "#ff9f0a"}
+    labels = {"power": "POWER", "cadence": "CADENCE", "speed": "SPEED", "heart_rate": "HEART RATE"}
     state = {"i": 0, "start": None, "rect": None, "boxes": {}}
     banner_bg = canvas.create_rectangle(0, 0, mon["width"], 44, fill="black", stipple="gray50")
     banner = canvas.create_text(mon["width"] // 2, 22, fill="white",
@@ -680,9 +801,10 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
     def update_banner():
         if state["i"] < len(order):
             m = order[state["i"]]
+            skip = "  |  S = skip (optional)" if m in OPTIONAL else ""
             canvas.itemconfig(banner, text=(
-                f"Drag a box around the {labels[m]} number only (digits, a little margin). "
-                f"Backspace = redo previous  |  Esc = cancel"))
+                f"Drag a box around the {labels[m]} number (no icons or labels). "
+                f"Backspace = redo previous{skip}  |  Esc = cancel"))
         else:
             canvas.itemconfig(banner, text="Done. Enter = save  |  Backspace = redo  |  Esc = cancel")
         canvas.tag_raise(banner_bg)
@@ -729,6 +851,11 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
             canvas.delete(tid)
         update_banner()
 
+    def on_skip(e=None):
+        if state["i"] < len(order) and order[state["i"]] in OPTIONAL:
+            state["i"] += 1
+            update_banner()
+
     result = {"ok": False}
 
     def on_enter(e=None):
@@ -741,6 +868,8 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
     canvas.bind("<ButtonRelease-1>", on_up)
     root.bind("<BackSpace>", on_back)
     root.bind("<Return>", on_enter)
+    root.bind("<s>", on_skip)
+    root.bind("<S>", on_skip)
     root.bind("<Escape>", lambda e: root.destroy())
     update_banner()
     root.focus_force()
@@ -768,12 +897,16 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
 async def quick_check(cfg: dict) -> None:
     reader = ScreenReader(cfg)
     reader.save_debug()
+    await UnitsWatcher(cfg).maybe_check(reader, force=True)
     vals = await reader.read_all()
     u = "km/h" if is_kmh(cfg) else "mph"
     print("\nReading check (should match the screen right now):")
     print(f"  Power:   {vals['power']}  W     (read as '{reader.last_raw['power'].strip()}')")
     print(f"  Cadence: {vals['cadence']}  rpm   (read as '{reader.last_raw['cadence'].strip()}')")
     print(f"  Speed:   {vals['speed']}  {u}   (read as '{reader.last_raw['speed'].strip()}')")
+    if "heart_rate" in vals:
+        print(f"  Heart:   {vals['heart_rate']}  bpm   (read as '{reader.last_raw['heart_rate'].strip()}')")
+    print(f"  Units:   {units_label(cfg)}   (label read as '{reader.last_raw.get('units', '').strip()}')")
     print(f"If any are wrong or None, run calibrate again with tighter boxes. Crops are in {DEBUG_DIR}.")
 
 
@@ -788,15 +921,15 @@ def main() -> None:
     c = sub.add_parser("calibrate", help="mark where power/cadence/speed are on screen")
     c.add_argument("--delay", type=int, default=5, help="seconds before screenshot")
     c.add_argument("--monitor", type=int, help="monitor number (1 = primary)")
-    c.add_argument("--units", choices=["mph", "kmh"], help="speed units Rouvy shows (saved)")
+    c.add_argument("--units", choices=["auto", "mph", "kmh"], help="speed units (saved; default auto)")
     t = sub.add_parser("test-ocr", help="print readings without Bluetooth")
     t.add_argument("--seconds", type=float, default=30)
-    t.add_argument("--units", choices=["mph", "kmh"])
+    t.add_argument("--units", choices=["auto", "mph", "kmh"])
     sub.add_parser("simulate", help="broadcast fake data to test pairing")
     r = sub.add_parser("run", help="read Rouvy and broadcast")
     for p in (r, sub.choices["simulate"]):
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
-        p.add_argument("--units", choices=["mph", "kmh"])
+        p.add_argument("--units", choices=["auto", "mph", "kmh"])
     args = ap.parse_args()
 
     cfg = load_config()
