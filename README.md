@@ -27,7 +27,7 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 7. [Speed units (mph / km/h)](#speed-units-mph--kmh)
 8. [Heart rate](#heart-rate)
 9. [ANT+ output (USB stick)](#ant-output-usb-stick)
-10. [Mac Bluetooth sensor (experimental)](#mac-bluetooth-sensor-experimental)
+10. [Mac Bluetooth sensor](#mac-bluetooth-sensor)
 11. [Settings](#settings)
 12. [Troubleshooting](#troubleshooting)
 13. [How it works](#how-it-works)
@@ -229,7 +229,7 @@ sensors. Set the Speed sensor's wheel size to **Manual, 2096 mm**. The
 sensor numbers stay the same between runs (saved in `config.json`), so
 the Edge reconnects automatically next time.
 
-## Mac Bluetooth sensor (experimental)
+## Mac Bluetooth sensor
 Garmin Edge units ignore the Bluetooth sensors Windows advertises, but they
 accept sensors advertised by Apple devices. A Mac can broadcast the
 sensors instead, fed by the Windows PC over your home network:
@@ -253,12 +253,16 @@ Rouvy + screen reading (Windows PC)  --Wi-Fi/LAN-->  Mac  --Bluetooth-->  Edge
    All**. Add **TrainerBridge** (it shows as a power meter).
 4. Numbers should move: about 200 W, 90 rpm, 20 mph.
 
-**One sensor per device:** in testing, a Garmin Edge 1060 used only one
-sensor from the Mac. With power, speed and heart rate advertised it picked
-heart rate; with power alone it worked. So by default the Mac sends a single
-**power meter that also carries cadence and speed** (wheel data inside the
-power sensor). Pair your heart-rate strap to the Edge directly.
-`--all` advertises separate sensors for head units that handle that.
+**Confirmed working on a Garmin Edge 1060:** power, cadence and speed
+from one Mac sensor.
+
+The Edge picks only one sensor per Bluetooth device when searching (with
+power, speed and heart rate advertised together, it chose heart rate). So by
+default the Mac sends a single **power meter that also carries cadence and
+speed** (wheel data inside the power sensor, plus the control point the
+Bluetooth spec requires for it). Pair your heart-rate strap to the Edge
+directly. `--all` advertises separate sensors for head units that handle
+that; `--only power|speed|hr` broadcasts one for testing.
 
 ### Step 2: Real data from Windows
 1. On the Mac: `bash mac-relay.command`. It prints the Mac's IP address and
@@ -332,8 +336,9 @@ advertises the sensors correctly (a phone running nRF Connect sees and
 connects to them), but the Edge never lists them, even though it does list
 the same sensor type advertised from a phone. Windows builds the
 advertisement itself and doesn't let apps control its contents, so this
-can't be fixed in the app. **Use [ANT+ output](#ant-output-usb-stick) with
-Garmin Edge units.** Other head units may work over Bluetooth.
+can't be fixed in the app. **With Garmin Edge units, use
+[ANT+ output](#ant-output-usb-stick) or the
+[Mac Bluetooth sensor](#mac-bluetooth-sensor).** Other head units may work over Bluetooth.
 
 **Other head units don't find the Bluetooth sensors**
 - Make sure `simulate.bat` or `run.bat` is running and shows no error.
