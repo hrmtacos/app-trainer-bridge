@@ -9,6 +9,7 @@ Bluetooth stack as iPhone), which head units like the Garmin Edge accept:
   * Heart Rate (0x180D)               -> heart rate
 
 Modes:
+  python3 mac_ble.py run              read Rouvy on this Mac's screen and broadcast
   python3 mac_ble.py simulate         fake data (pairing test)
   python3 mac_ble.py relay            real data sent from the Windows PC
                                       (run.bat --output relay --relay-host <this Mac's IP>)
@@ -29,6 +30,7 @@ from Foundation import NSObject, NSData, NSTimer
 from PyObjCTools import AppHelper
 import CoreBluetooth as CB
 
+import trainer_bridge as tb
 from trainer_bridge import (RevCounter, cps_measurement, csc_measurement,
                             hr_measurement, ftms_indoor_bike_data)
 
@@ -236,6 +238,17 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
             lv.cadence = 90 + 5 * math.sin(t / 7)
             lv.speed_kmh = 32.2
             lv.heart_rate = 130 + 10 * math.sin(t / 15)
+        elif self.mode == "run":
+            sl, cfg = self.screen_live, self.cfg
+            lv.power, lv.cadence, lv.heart_rate = sl.power, sl.cadence, sl.heart_rate
+            lv.speed_kmh = tb.to_kmh(sl.speed_native, cfg)
+            lv.last_rx = self.screen_status.get("updated", 0.0)
+            if self.screen_status.get("error"):
+                print(f"\n\nScreen reading stopped: {self.screen_status['error']}")
+                AppHelper.stopEventLoop()
+                return
+            if time.time() - lv.last_rx > 3.0:
+                lv.power = lv.cadence = lv.speed_kmh = lv.heart_rate = 0.0
         elif time.time() - lv.last_rx > 3.0:
             lv.power = lv.cadence = lv.speed_kmh = lv.heart_rate = 0.0
 
@@ -256,6 +269,14 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
             subs = sum(self.subs.values())
             sent = sum(self.sent.values())
             dropped = sum(self.dropped.values())
+            if self.mode == "run":
+                st = self.screen_status
+                spd = lv.speed_kmh if tb.is_kmh(self.cfg) else lv.speed_kmh / 1.609344
+                line = (f"P {lv.power:4.0f} W | C {lv.cadence:3.0f} rpm | "
+                        f"S {spd:5.1f} {st.get('units', '')} | HR {lv.heart_rate:3.0f} | "
+                        f"subs {subs} | OCR {st.get('ocr_ms', 0):3.0f} ms")
+                print("\r" + line.ljust(120), end="", flush=True)
+                return
             src = "SIMULATED" if self.mode == "simulate" else (
                 f"relay from {lv.source} ({time.time() - lv.last_rx:.1f}s ago)" if lv.last_rx
                 else f"relay: waiting for data on UDP {RELAY_PORT}")
@@ -306,7 +327,7 @@ def local_ips() -> list[str]:
 
 def main():
     ap = argparse.ArgumentParser(description="Trainer Bridge Mac Bluetooth sensor")
-    ap.add_argument("mode", choices=["simulate", "relay"])
+    ap.add_argument("mode", choices=["run", "simulate", "relay"])
     ap.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
     ap.add_argument("--only", choices=["power", "power+speed", "speed", "hr"],
                     help="broadcast just one sensor. Default: power+speed (Garmin Edge uses "
@@ -316,6 +337,7 @@ def main():
     ap.add_argument("--ftms", action="store_true",
                     help="one smart-trainer sensor with power, cadence and speed (plus HR unless --no-hr)")
     args = ap.parse_args()
+    tb.ensure_requirements()
     if args.ftms:
         sensors = {"ftms"} | (set() if args.no_hr else {"hr"})
     elif args.all:
@@ -330,7 +352,32 @@ def main():
         print(f"Listening for data from the Windows PC on UDP port {RELAY_PORT}.")
         print(f"On Windows run:  run.bat --output relay --relay-host {local_ips()[0]}\n")
 
+    screen_live, screen_status, cfg = None, {}, None
+    if args.mode == "run":
+        cfg = tb.load_config()
+        missing = [m for m in tb.METRICS if m not in (cfg.get("regions") or {})]
+        if missing:
+            print("No screen boxes yet. Run  bash mac-calibrate.command  first.")
+            sys.exit(1)
+        try:
+            tb.mac_check_screen_permission()
+        except RuntimeError as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+        screen_live = tb.Live()
+
+        def reader():
+            import asyncio
+            try:
+                asyncio.run(tb.screen_loop(cfg, screen_live, screen_status))
+            except Exception as e:  # report on the main thread
+                screen_status["error"] = str(e)
+
+        threading.Thread(target=reader, name="screen", daemon=True).start()
+        print("Reading Rouvy from this screen. Keep Rouvy visible.")
+
     peripheral = Peripheral.alloc().initWithLive_mode_sensors_(live, args.mode, sensors)  # keep a reference
+    peripheral.screen_live, peripheral.screen_status, peripheral.cfg = screen_live, screen_status, cfg
     try:
         AppHelper.runConsoleEventLoop(installInterrupt=True)
     except KeyboardInterrupt:

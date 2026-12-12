@@ -1,6 +1,6 @@
 # Trainer Bridge
 
-Reads **power, cadence, speed and heart rate** off the Rouvy screen on a Windows PC and
+Reads **power, cadence, speed and heart rate** off the Rouvy screen on a Windows PC or Mac and
 broadcasts them as standard sensors that a Garmin Edge (or any head unit)
 can pair with: over **Bluetooth** from the PC, or over **ANT+** from a USB
 ANT+ stick.
@@ -27,7 +27,7 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 7. [Speed units (mph / km/h)](#speed-units-mph--kmh)
 8. [Heart rate](#heart-rate)
 9. [ANT+ output (USB stick)](#ant-output-usb-stick)
-10. [Mac Bluetooth sensor](#mac-bluetooth-sensor)
+10. [Mac version](#mac-version)
 11. [Settings](#settings)
 12. [Troubleshooting](#troubleshooting)
 13. [How it works](#how-it-works)
@@ -229,52 +229,68 @@ sensors. Set the Speed sensor's wheel size to **Manual, 2096 mm**. The
 sensor numbers stay the same between runs (saved in `config.json`), so
 the Edge reconnects automatically next time.
 
-## Mac Bluetooth sensor
-Garmin Edge units ignore the Bluetooth sensors Windows advertises, but they
-accept sensors advertised by Apple devices. A Mac can broadcast the
-sensors instead, fed by the Windows PC over your home network:
+## Mac version
+On a Mac, the whole app runs on one machine: Rouvy, screen reading
+(Apple's built-in Vision text recognition) and the Bluetooth sensor.
+**Confirmed working on a Garmin Edge 1060:** power, cadence and speed.
 
-```
-Rouvy + screen reading (Windows PC)  --Wi-Fi/LAN-->  Mac  --Bluetooth-->  Edge
-```
+### What you need
+- macOS 11 or later (Apple Silicon or Intel)
+- **Python 3.10 or newer from [python.org](https://www.python.org/downloads/macos/)**.
+  Apple's built-in Python 3.9 has an outdated window toolkit that can't show
+  the calibration screen.
+- Rouvy for Mac
 
-### Setup on the Mac (once)
+### Setup (once)
 1. Download this repo on the Mac and unzip it.
 2. Open **Terminal**, type `cd ` (with a space), drag the unzipped folder
    into the Terminal window, and press Return.
 3. Run: `bash mac-setup.command`
 
-### Step 1: Test with fake data
-1. On the Mac: `bash mac-simulate.command`
-2. The first time, macOS asks to let Terminal use Bluetooth. Click **Allow**.
-   (If you missed it: System Settings → Privacy & Security → Bluetooth →
-   turn on Terminal, then run it again.)
-3. On the Edge: remove the trainer from Sensors, then **Add Sensor → Search
-   All**. Add **TrainerBridge** (it shows as a power meter).
-4. Numbers should move: about 200 W, 90 rpm, 20 mph.
+### Permissions (asked the first time)
+- **Bluetooth** for Terminal: click Allow.
+- **Screen Recording** for Terminal: System Settings → Privacy & Security →
+  Screen & System Audio Recording → turn on Terminal, then **quit Terminal
+  completely (Cmd+Q) and reopen it**. Without this, the app only sees your
+  wallpaper.
 
-**Confirmed working on a Garmin Edge 1060:** power, cadence and speed
-from one Mac sensor.
+### Use
+| Step | Command |
+|---|---|
+| Pairing test (fake data) | `bash mac-simulate.command` |
+| Mark the numbers in Rouvy | `bash mac-calibrate.command` |
+| Check the readings | `bash mac-test-ocr.command` |
+| Ride | `bash mac-run.command` |
 
+Calibration and the reading check work exactly as described in
+[Step 2](#step-2-mark-the-numbers-on-screen-calibrate) and
+[Step 3](#step-3-check-the-readings). Speed units are detected
+automatically, the same as on Windows.
+
+On the Edge: remove the trainer from Sensors, **Add Sensor → Search All**,
+add **TrainerBridge** (it shows as a power meter). Rouvy must stay visible
+on screen while you ride.
+
+### Why one sensor
 The Edge picks only one sensor per Bluetooth device when searching (with
-power, speed and heart rate advertised together, it chose heart rate). So by
-default the Mac sends a single **power meter that also carries cadence and
-speed** (wheel data inside the power sensor, plus the control point the
+power, speed and heart rate advertised together, it chose heart rate). So
+by default the Mac sends a single **power meter that also carries cadence
+and speed** (wheel data inside the power sensor, plus the control point the
 Bluetooth spec requires for it). Pair your heart-rate strap to the Edge
-directly. `--all` advertises separate sensors for head units that handle
-that; `--only power|speed|hr` broadcasts one for testing.
+directly.
 
-### Step 2: Real data from Windows
-1. On the Mac: `bash mac-relay.command`. It prints the Mac's IP address and
-   the exact Windows command to run.
-2. On Windows: `run.bat --output relay --relay-host 192.168.x.x` (the Mac's
-   IP). The address is saved, so next time `run.bat --output relay` is enough.
-3. The Mac's status line shows `relay from <PC address>` once data arrives.
+Options for `mac-run.command` / `mac-simulate.command`:
+- `--all`: separate power, speed and heart-rate sensors (head units that
+  handle multiple sensors per device)
+- `--only power|speed|hr`: one sensor, for testing
 
-Both computers must be on the same network. If no data arrives, allow
-Python through the Mac's firewall (System Settings → Network → Firewall) and
-check that your router doesn't isolate Wi-Fi clients. Data travels as small
-UDP messages on port 47800, inside your network only.
+### Relay mode (Rouvy on Windows, Bluetooth from a Mac)
+If Rouvy stays on a Windows PC, a Mac nearby can do just the Bluetooth part:
+1. On the Mac: `bash mac-relay.command`. It prints the Mac's IP address.
+2. On Windows: `run.bat --output relay --relay-host 192.168.x.x`
+
+Both must be on the same network (UDP port 47800). If no data arrives, allow
+Python through the Mac's firewall.
 
 ## Settings
 `config.json` is created on first run. Close the app before editing it.
@@ -338,7 +354,7 @@ the same sensor type advertised from a phone. Windows builds the
 advertisement itself and doesn't let apps control its contents, so this
 can't be fixed in the app. **With Garmin Edge units, use
 [ANT+ output](#ant-output-usb-stick) or the
-[Mac Bluetooth sensor](#mac-bluetooth-sensor).** Other head units may work over Bluetooth.
+[Mac version](#mac-version).** Other head units may work over Bluetooth.
 
 **Other head units don't find the Bluetooth sensors**
 - Make sure `simulate.bat` or `run.bat` is running and shows no error.

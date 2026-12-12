@@ -32,6 +32,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+IS_MAC = sys.platform == "darwin"
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 DEBUG_DIR = APP_DIR / "debug"
@@ -337,22 +338,77 @@ def u16(x: int) -> uuid.UUID:
 # Screen capture + Windows OCR
 # --------------------------------------------------------------------------
 
+def mac_check_screen_permission() -> None:
+    """On macOS, screen capture shows only the wallpaper without permission."""
+    if not IS_MAC:
+        return
+    try:
+        import Quartz
+        if Quartz.CGPreflightScreenCaptureAccess():
+            return
+        Quartz.CGRequestScreenCaptureAccess()
+    except Exception:
+        return
+    raise RuntimeError(
+        "macOS needs Screen Recording permission for Terminal.\n"
+        "  System Settings > Privacy & Security > Screen & System Audio Recording\n"
+        "  Turn on Terminal, quit Terminal completely (Cmd+Q), reopen it, and run this again.")
+
+
+class MacOcr:
+    """Apple Vision text recognition (built into macOS 10.15+)."""
+
+    def __init__(self):
+        import Vision
+        import Quartz
+        self.Vision = Vision
+        self.Quartz = Quartz
+
+    def recognize(self, img) -> str:
+        import io
+        import objc
+        from Foundation import NSData
+        with objc.autorelease_pool():
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            b = buf.getvalue()
+            src = self.Quartz.CGImageSourceCreateWithData(NSData.dataWithBytes_length_(b, len(b)), None)
+            cg = self.Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
+            req = self.Vision.VNRecognizeTextRequest.alloc().init()
+            req.setRecognitionLevel_(self.Vision.VNRequestTextRecognitionLevelAccurate)
+            req.setUsesLanguageCorrection_(False)
+            handler = self.Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cg, {})
+            ok, _err = handler.performRequests_error_([req], None)
+            if not ok:
+                return ""
+            out = []
+            for obs in (req.results() or []):
+                cands = obs.topCandidates_(1)
+                if cands:
+                    out.append(str(cands[0].string()))
+            return " ".join(out)
+
+
 class ScreenReader:
     def __init__(self, cfg: dict):
         import mss
-        from winrt.windows.media.ocr import OcrEngine
-        from winrt.windows.globalization import Language
 
         self.cfg = cfg
+        if IS_MAC:
+            mac_check_screen_permission()
+            self.mac_ocr = MacOcr()
+        else:
+            from winrt.windows.media.ocr import OcrEngine
+            from winrt.windows.globalization import Language
+            engine = OcrEngine.try_create_from_language(Language("en-US"))
+            if engine is None:
+                engine = OcrEngine.try_create_from_user_profile_languages()
+            if engine is None:
+                raise RuntimeError(
+                    "Windows OCR is not available. Install an English language pack "
+                    "(Settings > Time & language > Language) and try again.")
+            self.engine = engine
         self.sct = mss.mss()
-        engine = OcrEngine.try_create_from_language(Language("en-US"))
-        if engine is None:
-            engine = OcrEngine.try_create_from_user_profile_languages()
-        if engine is None:
-            raise RuntimeError(
-                "Windows OCR is not available. Install an English language pack "
-                "(Settings > Time & language > Language) and try again.")
-        self.engine = engine
         self.regions = cfg.get("regions") or {}
         missing = [m for m in METRICS if m not in self.regions]
         if missing:
@@ -369,6 +425,8 @@ class ScreenReader:
         return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
     async def ocr(self, img) -> str:
+        if IS_MAC:
+            return await asyncio.to_thread(self.mac_ocr.recognize, img)
         from winrt.windows.graphics.imaging import (
             SoftwareBitmap, BitmapPixelFormat, BitmapAlphaMode)
         rgba = img.convert("RGBA")
@@ -829,6 +887,32 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
             ant.stop()
 
 
+async def screen_loop(cfg: dict, live: "Live", status: dict) -> None:
+    """Read the screen forever into `live` (used by the Mac app)."""
+    reader = ScreenReader(cfg)
+    filters = make_filters(cfg)
+    units = UnitsWatcher(cfg)
+    period = 1.0 / max(1.0, float(cfg.get("ocr_hz", 4)))
+    stale = float(cfg.get("stale_seconds", 3.0))
+    status["active"] = list(reader.active)
+    while True:
+        t0 = time.perf_counter()
+        if await units.maybe_check(reader):
+            filters["speed"] = make_filters(cfg)["speed"]
+        vals = await reader.read_all()
+        now = time.perf_counter()
+        for m in reader.active:
+            filters[m].push(vals[m], now)
+        live.power = filters["power"].get(now, stale)
+        live.cadence = filters["cadence"].get(now, stale)
+        live.speed_native = filters["speed"].get(now, stale)
+        live.heart_rate = filters["heart_rate"].get(now, stale)
+        status["ocr_ms"] = reader.last_ms
+        status["units"] = units_label(cfg)
+        status["updated"] = time.time()
+        await asyncio.sleep(max(0.0, period - (time.perf_counter() - t0)))
+
+
 class UnitsWatcher:
     """In auto mode, re-reads the MI/H / KM/H label every few seconds.
     Switches only after two reads in a row agree. Returns True on a change."""
@@ -887,6 +971,7 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
     import tkinter as tk
     from PIL import Image, ImageTk
 
+    mac_check_screen_permission()
     if delay > 0:
         print(f"Switch to Rouvy now (ride screen with numbers showing). Capturing in {delay} s...")
         for i in range(delay, 0, -1):
@@ -900,10 +985,18 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
         mon = sct.monitors[mon_idx]
         shot = sct.grab(mon)
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        if img.size != (mon["width"], mon["height"]):
+            # Retina Macs capture at 2x; boxes are stored in screen points.
+            img = img.resize((mon["width"], mon["height"]), Image.LANCZOS)
 
     root = tk.Tk()
-    root.overrideredirect(True)
-    root.geometry(f"{mon['width']}x{mon['height']}+{mon['left']}+{mon['top']}")
+    if IS_MAC:
+        # Borderless windows can't take key presses on macOS; use fullscreen.
+        root.geometry(f"{mon['width']}x{mon['height']}+{mon['left']}+{mon['top']}")
+        root.attributes("-fullscreen", True)
+    else:
+        root.overrideredirect(True)
+        root.geometry(f"{mon['width']}x{mon['height']}+{mon['left']}+{mon['top']}")
     root.attributes("-topmost", True)
     canvas = tk.Canvas(root, width=mon["width"], height=mon["height"],
                        highlightthickness=0, cursor="crosshair")
@@ -1040,7 +1133,7 @@ def ensure_requirements() -> None:
     Only runs inside the app's own .venv, and only when the file changed."""
     import hashlib
     import subprocess
-    req = APP_DIR / "requirements.txt"
+    req = APP_DIR / ("requirements-mac.txt" if IS_MAC else "requirements.txt")
     if not req.exists() or sys.prefix == getattr(sys, "base_prefix", sys.prefix):
         return
     digest = hashlib.sha256(req.read_bytes()).hexdigest()
