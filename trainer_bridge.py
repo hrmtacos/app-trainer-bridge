@@ -243,6 +243,8 @@ def parse_number(text: str, metric: str) -> float | None:
         v = parse_power(text)
         if v is not None:
             return v
+        # No W found: ignore the number labeled AVG (Rouvy's ride average).
+        text = re.sub(r"(?i)\b(AVG|AVE|AV6|A\s*V\s*G)\b[\s:]*[0-9OoDQlIi|!SsB.,]+", " ", text)
     nums = []
     for tok in text.split():
         # A unit printed after the number ("W", "rpm", "mph") may be misread as
@@ -406,7 +408,7 @@ class MacOcr:
         self.Vision = Vision
         self.Quartz = Quartz
 
-    def recognize(self, img) -> str:
+    def recognize(self, img, tallest_first: bool = False) -> str:
         import io
         import objc
         from Foundation import NSData
@@ -433,12 +435,18 @@ class MacOcr:
                     err = res[1] if isinstance(res, tuple) and len(res) > 1 else None
                     raise RuntimeError(f"Vision failed: {err}")
                 step = "read results"
-                out = []
+                found = []
                 for obs in (req.results() or []):
                     cands = obs.topCandidates_(1)
                     if cands and len(cands):
-                        out.append(str(cands[0].string()))
-                return " ".join(out)
+                        try:
+                            h = float(obs.boundingBox().size.height)
+                        except Exception:
+                            h = 0.0
+                        found.append((h, str(cands[0].string())))
+                if tallest_first:
+                    found.sort(key=lambda x: -x[0])
+                return " ".join(t for _, t in found)
         except Exception as e:
             raise RuntimeError(f"Vision step '{step}': {e}") from e
 
@@ -478,9 +486,11 @@ class ScreenReader:
                               "width": r["width"], "height": r["height"]})
         return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
-    async def ocr(self, img) -> str:
+    async def ocr(self, img, tallest_first: bool = False) -> str:
+        """Read text. tallest_first puts the biggest text first (live power is
+        the biggest number on Rouvy's dashboard; AVG is small)."""
         if IS_MAC:
-            return await asyncio.to_thread(self.mac_ocr.recognize, img)
+            return await asyncio.to_thread(self.mac_ocr.recognize, img, tallest_first)
         from winrt.windows.graphics.imaging import (
             SoftwareBitmap, BitmapPixelFormat, BitmapAlphaMode)
         rgba = img.convert("RGBA")
@@ -489,7 +499,18 @@ class ScreenReader:
             data, BitmapPixelFormat.BGRA8, rgba.width, rgba.height,
             BitmapAlphaMode.PREMULTIPLIED)
         res = await self.engine.recognize_async(bmp)
-        return res.text or ""
+        if not tallest_first:
+            return res.text or ""
+        words = []
+        for line in res.lines:
+            for w in line.words:
+                try:
+                    h = float(w.bounding_rect.height)
+                except Exception:
+                    h = 0.0
+                words.append((h, w.text))
+        words.sort(key=lambda x: -x[0])
+        return " ".join(t for _, t in words) or (res.text or "")
 
     async def read_all(self) -> dict[str, float | None]:
         t0 = time.perf_counter()
@@ -503,7 +524,7 @@ class ScreenReader:
                     out[m] = None
                     continue
                 img = preprocess(raw, self.cfg.get("binarize", True))
-                txt = await self.ocr(img)
+                txt = await self.ocr(img, tallest_first=(m == "power"))
             except Exception as e:  # keep going; a single bad frame is fine
                 txt = f"<err {e}>"
                 if not getattr(self, "_err_logged", False):
