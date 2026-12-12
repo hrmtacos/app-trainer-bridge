@@ -1078,7 +1078,29 @@ async def quick_check(cfg: dict) -> None:
 # Entry point
 # --------------------------------------------------------------------------
 
+def ensure_requirements() -> None:
+    """After an update, install any new libraries listed in requirements.txt.
+    Only runs inside the app's own .venv, and only when the file changed."""
+    import hashlib
+    import subprocess
+    req = APP_DIR / "requirements.txt"
+    if not req.exists() or sys.prefix == getattr(sys, "base_prefix", sys.prefix):
+        return
+    digest = hashlib.sha256(req.read_bytes()).hexdigest()
+    stamp = Path(sys.prefix) / "trainer_bridge_requirements.sha256"
+    if stamp.exists() and stamp.read_text().strip() == digest:
+        return
+    print("Installing updated libraries (one time after an update)...")
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(req)])
+    if r.returncode != 0:
+        print("Library install failed. Run setup.bat and check the error.")
+        sys.exit(1)
+    stamp.write_text(digest)
+    print("Done.\n")
+
+
 def main() -> None:
+    ensure_requirements()
     set_dpi_aware()
     ap = argparse.ArgumentParser(description="Trainer Bridge: Rouvy screen -> Bluetooth sensors")
     sub = ap.add_subparsers(dest="cmd", required=True)
