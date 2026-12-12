@@ -218,7 +218,7 @@ _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 
 
 def parse_number(text: str, metric: str) -> float | None:
-    if not text:
+    if not text or text.lstrip().startswith("<"):   # "<err ...>", "<blank>"
         return None
     t = text.strip().translate(_CHAR_FIX)
     nums = _NUM_RE.findall(t)
@@ -374,25 +374,37 @@ class MacOcr:
         import io
         import objc
         from Foundation import NSData
-        with objc.autorelease_pool():
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            b = buf.getvalue()
-            src = self.Quartz.CGImageSourceCreateWithData(NSData.dataWithBytes_length_(b, len(b)), None)
-            cg = self.Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
-            req = self.Vision.VNRecognizeTextRequest.alloc().init()
-            req.setRecognitionLevel_(self.Vision.VNRequestTextRecognitionLevelAccurate)
-            req.setUsesLanguageCorrection_(False)
-            handler = self.Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(cg, {})
-            ok, _err = handler.performRequests_error_([req], None)
-            if not ok:
-                return ""
-            out = []
-            for obs in (req.results() or []):
-                cands = obs.topCandidates_(1)
-                if cands:
-                    out.append(str(cands[0].string()))
-            return " ".join(out)
+        step = "start"
+        try:
+            with objc.autorelease_pool():
+                step = "encode png"
+                buf = io.BytesIO()
+                img.convert("RGB").save(buf, format="PNG")
+                b = buf.getvalue()
+                data = NSData.dataWithBytes_length_(b, len(b))
+                step = "create request"
+                req = self.Vision.VNRecognizeTextRequest.alloc().init()
+                step = "set level"
+                req.setRecognitionLevel_(self.Vision.VNRequestTextRecognitionLevelAccurate)
+                step = "set language correction"
+                req.setUsesLanguageCorrection_(False)
+                step = "create handler"
+                handler = self.Vision.VNImageRequestHandler.alloc().initWithData_options_(data, None)
+                step = "perform"
+                res = handler.performRequests_error_([req], None)
+                ok = res[0] if isinstance(res, tuple) else res
+                if not ok:
+                    err = res[1] if isinstance(res, tuple) and len(res) > 1 else None
+                    raise RuntimeError(f"Vision failed: {err}")
+                step = "read results"
+                out = []
+                for obs in (req.results() or []):
+                    cands = obs.topCandidates_(1)
+                    if cands and len(cands):
+                        out.append(str(cands[0].string()))
+                return " ".join(out)
+        except Exception as e:
+            raise RuntimeError(f"Vision step '{step}': {e}") from e
 
 
 class ScreenReader:
@@ -458,6 +470,11 @@ class ScreenReader:
                 txt = await self.ocr(img)
             except Exception as e:  # keep going; a single bad frame is fine
                 txt = f"<err {e}>"
+                if not getattr(self, "_err_logged", False):
+                    import traceback
+                    DEBUG_DIR.mkdir(exist_ok=True)
+                    (DEBUG_DIR / "ocr_error.txt").write_text(traceback.format_exc())
+                    self._err_logged = True
             self.last_raw[m] = txt
             out[m] = parse_number(txt, m)
         self.last_ms = (time.perf_counter() - t0) * 1000
@@ -1180,6 +1197,7 @@ def main() -> None:
     t.add_argument("--units", choices=["auto", "mph", "kmh"])
     sub.add_parser("simulate", help="broadcast fake data to test pairing")
     sub.add_parser("ant-check", help="check that the ANT+ stick is usable")
+    sub.add_parser("ocr-selftest", help="read a generated '245' image (no screen needed)")
     r = sub.add_parser("run", help="read Rouvy and broadcast")
     for p in (r, sub.choices["simulate"]):
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
@@ -1201,6 +1219,25 @@ def main() -> None:
             if args.monitor:
                 cfg["monitor"] = args.monitor
             cmd_calibrate(cfg, args.delay)
+        elif args.cmd == "ocr-selftest":
+            from PIL import Image, ImageDraw, ImageFont
+            img = Image.new("RGB", (240, 100), (30, 30, 50))
+            d = ImageDraw.Draw(img)
+            try:
+                font = ImageFont.load_default(size=64)
+            except TypeError:
+                font = ImageFont.load_default()
+            d.text((20, 10), "245", fill=(255, 255, 255), font=font)
+            reader = object.__new__(ScreenReader)
+            reader.cfg = cfg
+            if IS_MAC:
+                reader.mac_ocr = MacOcr()
+            else:
+                from winrt.windows.media.ocr import OcrEngine
+                from winrt.windows.globalization import Language
+                reader.engine = OcrEngine.try_create_from_language(Language("en-US"))
+            txt = asyncio.run(reader.ocr(preprocess(img)))
+            print(f"OCR self-test read: '{txt}'  (expected 245)")
         elif args.cmd == "ant-check":
             from ant_output import find_stick
             desc, problem = find_stick()
