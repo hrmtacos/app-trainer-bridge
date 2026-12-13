@@ -190,7 +190,7 @@ class Peripheral(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDel
         print(f"\nAdvertising as '{NAME}'. On the Edge: Sensors > Add Sensor > Search All.")
         print("Ctrl+C to stop.\n")
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            0.5, self, "tick:", None, True)
+            0.25, self, "tick:", None, True)   # 4 updates a second
 
     # ---- subscriptions ----
     def peripheralManager_central_didSubscribeToCharacteristic_(self, pm, central, ch):
@@ -355,10 +355,8 @@ def main():
     screen_live, screen_status, cfg = None, {}, None
     if args.mode == "run":
         cfg = tb.load_config()
-        missing = [m for m in tb.METRICS if m not in (cfg.get("regions") or {})]
-        if missing:
-            print("No screen boxes yet. Run  bash mac-calibrate.command  first.")
-            sys.exit(1)
+        if not all(m in (cfg.get("regions") or {}) for m in tb.METRICS):
+            print("No saved boxes: will find Rouvy's numbers automatically once a ride is on screen.")
         try:
             tb.mac_check_screen_permission()
         except RuntimeError as e:

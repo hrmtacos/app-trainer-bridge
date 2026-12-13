@@ -41,7 +41,7 @@ DEFAULT_CONFIG = {
     "monitor": 1,                # mss monitor index: 1 = primary display
     "regions": {},               # filled in by `calibrate`
     "speed_units": "auto",       # "auto" (read MI/H or KM/H label), "mph", or "kmh"
-    "broadcast_hr": True,        # broadcast heart rate if a heart-rate box is calibrated
+    "broadcast_hr": False,       # also read + broadcast heart rate (pair your strap directly instead)
     "output": "ble",             # "ble", "ant" (USB ANT+ stick), "both", or "relay" (to a Mac)
     "relay_host": "",            # Mac's IP address for "relay" (mac_ble.py relay)
     "relay_port": 47800,
@@ -51,7 +51,7 @@ DEFAULT_CONFIG = {
     "csc_include_crank": False,  # cadence inside the speed sensor too
     "wheel_circumference_mm": 2096,
     "ocr_hz": 4,
-    "notify_hz": 2,
+    "notify_hz": 4,
     "stale_seconds": 3.0,        # no good read for this long -> send zeros
     "binarize": True,
     # Speed limits are in mph; they're converted automatically for km/h.
@@ -124,8 +124,10 @@ def units_region(cfg: dict) -> dict | None:
     if not r:
         return None
     pad = int(r["width"] * 0.15)
-    return {"left": r["left"] - pad, "top": r["top"] + r["height"],
-            "width": r["width"] + 2 * pad, "height": max(10, int(r["height"] * 0.75))}
+    # Starts inside the bottom of the speed box, in case the box runs tall;
+    # digits caught at the top don't matter, only the MI/KM letters do.
+    return {"left": r["left"] - pad, "top": r["top"] + int(r["height"] * 0.7),
+            "width": r["width"] + 2 * pad, "height": max(10, int(r["height"] * 1.0))}
 
 
 def make_filters(cfg: dict) -> dict:
@@ -470,6 +472,173 @@ class MacOcr:
             raise RuntimeError(f"Vision step '{step}': {e}") from e
 
 
+# --------------------------------------------------------------------------
+# Automatic layout detection (no calibration needed)
+# --------------------------------------------------------------------------
+
+_NUMLIKE = re.compile(r"^[0-9OoDQlIi|!SsB][0-9OoDQlIi|!SsB.,]*$")
+
+
+def _num_tokens(tokens):
+    """Tokens that look like numbers (allowing a glued W), with parsed value."""
+    out = []
+    for t in tokens:
+        txt = t["text"].strip()
+        core = re.sub(r"\s*" + _W_LIKE + r"$", "", txt)
+        if not core or not _NUMLIKE.match(core) or not any(c.isdigit() for c in core):
+            continue
+        out.append(dict(t, core=core, has_w=(core != txt),
+                        decimal=bool(re.search(r"\d[.,]\d", core))))
+    return out
+
+
+def layout_from_tokens(tokens, want_hr: bool = False) -> tuple[dict, list[str]]:
+    """Find Rouvy's power/cadence/speed(/HR) numbers among OCR word boxes.
+    tokens: dicts with text, x, y, w, h (screen points, top-left origin).
+    Returns (regions, notes)."""
+    notes = []
+    nums = _num_tokens(tokens)
+    if not nums:
+        return {}, ["no numbers found"]
+
+    def cy(t):
+        return t["y"] + t["h"] / 2
+
+    def label(pattern):
+        return [t for t in tokens if re.search(pattern, t["text"], re.I)]
+
+    # Speed: the only decimal number on the dashboard (label MI/H or KM/H confirms).
+    speed = None
+    unit_labels = label(r"(MI|KM|M1|Ml)\s*/\s*H|MPH|KPH")
+    if unit_labels:
+        lab = unit_labels[0]
+        above = [n for n in nums if n["y"] + n["h"] <= lab["y"] + lab["h"] * 0.5
+                 and abs((n["x"] + n["w"] / 2) - (lab["x"] + lab["w"] / 2)) < max(n["w"], lab["w"])]
+        if above:
+            speed = min(above, key=lambda n: lab["y"] - (n["y"] + n["h"]))
+            notes.append("speed: found by its MI/H or KM/H label")
+    if speed is None:
+        decs = [n for n in nums if n["decimal"]]
+        if decs:
+            speed = max(decs, key=lambda n: n["h"])
+            notes.append("speed: found as the decimal number")
+    if speed is None:
+        return {}, notes + ["couldn't find speed"]
+
+    # Power: tallest number, preferring one with a W.
+    big = [n for n in nums if n is not speed and n["h"] >= speed["h"] * 0.9]
+    withw = [n for n in big if n["has_w"]]
+    power = max(withw or big, key=lambda n: n["h"]) if (withw or big) else None
+    if power is None:
+        return {}, notes + ["couldn't find power"]
+    notes.append("power: tallest number" + (" with W" if withw else ""))
+
+    # Cadence / HR: same row and size as speed. Labels first, then position.
+    row = [n for n in nums if n is not speed and n is not power
+           and not n["decimal"]                                   # cadence/HR are whole numbers
+           and abs(cy(n) - cy(speed)) < speed["h"] * 0.5
+           and 0.55 * speed["h"] <= n["h"] <= 1.45 * speed["h"]
+           and speed["x"] < n["x"] < speed["x"] + 12 * speed["h"]]  # stay in the dashboard
+
+    def over(lab_pat):
+        labs = label(lab_pat)
+        for lab in labs:
+            cands = [n for n in row if n["y"] + n["h"] <= lab["y"] + lab["h"] * 0.5
+                     and abs((n["x"] + n["w"] / 2) - (lab["x"] + lab["w"] / 2)) < max(n["w"], lab["w"]) * 1.2]
+            if cands:
+                return min(cands, key=lambda n: lab["y"] - (n["y"] + n["h"]))
+        return None
+
+    cadence = over(r"RPM")
+    if cadence is not None:
+        notes.append("cadence: found by its RPM label")
+    else:
+        right = [n for n in row if n["x"] > speed["x"]]
+        cadence = max(right, key=lambda n: n["x"]) if right else None
+        if cadence is not None:
+            notes.append("cadence: rightmost number in the speed row")
+    if cadence is None:
+        return {}, notes + ["couldn't find cadence"]
+
+    hr = None
+    if want_hr:
+        hr = over(r"BPM")
+        if hr is None:
+            mid = [n for n in row if speed["x"] < n["x"] < cadence["x"]]
+            hr = mid[0] if mid else None
+        notes.append("heart rate: " + ("found" if hr else "not found (skipped)"))
+
+    # Small labels under the numbers (MI/H, KM/H, RPM, BPM, Z1...) mark where
+    # each number ends, even if the OCR's word box runs tall.
+    smalls = [t for t in tokens if re.search(r"(MI|KM|M1|Ml)\s*/?\s*H|RPM|BPM|^Z\s*[0-9I|l]", t["text"], re.I)]
+
+    def box(t, left, right, top=0.08, bottom=0.0):
+        h = t["h"]
+        x0, x1 = t["x"] - left * h, t["x"] + t["w"] + right * h
+        y0, y1 = t["y"] - top * h, t["y"] + h * (1 + bottom)
+        # Any much smaller text just below the number is a label (even if the
+        # OCR misreads it, e.g. "Z1" as "21" or "MI/H" as "Vv").
+        below = smalls + [o for o in tokens if o is not t and o["h"] < 0.5 * h]
+        for lab in below:
+            # must sit under the number itself (AVG beside power doesn't count)
+            overlaps = lab["x"] < t["x"] + t["w"] and lab["x"] + lab["w"] > t["x"]
+            if overlaps and y0 + 0.4 * h < lab["y"] < y1:
+                y1 = lab["y"] - 1          # stop just above the label
+        return {"left": int(round(x0)), "top": int(round(y0)),
+                "width": int(round(x1 - x0)), "height": int(round(y1 - y0))}
+
+    regions = {
+        # Power grows with more digits; the W anchor keeps AVG out of it.
+        "power": box(power, left=0.6, right=1.2),
+        "speed": box(speed, left=0.2, right=0.6),
+        "cadence": box(cadence, left=0.2, right=0.6),
+    }
+    if hr is not None:
+        regions["heart_rate"] = box(hr, left=0.2, right=0.6)
+    return regions, notes
+
+
+def white_text_mask(img):
+    """Keep bright, unsaturated pixels (Rouvy's HUD text) as black on white."""
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(img.convert("RGB")).astype(np.int16)
+    mn, mx = a.min(axis=2), a.max(axis=2)
+    mask = (mn >= 170) & ((mx - mn) < 70)
+    return Image.fromarray(np.where(mask, 0, 255).astype("uint8")).convert("RGB")
+
+
+def mac_ocr_boxes(mac_ocr, img) -> list[dict]:
+    """Text boxes from Apple Vision, in image pixels (top-left origin)."""
+    import io
+    import objc
+    from Foundation import NSData
+    W, H = img.size
+    with objc.autorelease_pool():
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="PNG")
+        b = buf.getvalue()
+        req = mac_ocr.Vision.VNRecognizeTextRequest.alloc().init()
+        req.setRecognitionLevel_(mac_ocr.Vision.VNRequestTextRecognitionLevelAccurate)
+        req.setUsesLanguageCorrection_(False)
+        handler = mac_ocr.Vision.VNImageRequestHandler.alloc().initWithData_options_(
+            NSData.dataWithBytes_length_(b, len(b)), None)
+        res = handler.performRequests_error_([req], None)
+        ok = res[0] if isinstance(res, tuple) else res
+        if not ok:
+            return []
+        out = []
+        for obs in (req.results() or []):
+            cands = obs.topCandidates_(1)
+            if not (cands and len(cands)):
+                continue
+            bb = obs.boundingBox()
+            x, y = bb.origin.x * W, (1 - bb.origin.y - bb.size.height) * H
+            out.append({"text": str(cands[0].string()), "x": x, "y": y,
+                        "w": bb.size.width * W, "h": bb.size.height * H})
+        return out
+
+
 class ScreenReader:
     def __init__(self, cfg: dict):
         import mss
@@ -491,19 +660,129 @@ class ScreenReader:
             self.engine = engine
         self.sct = mss.mss()
         self.regions = cfg.get("regions") or {}
-        missing = [m for m in METRICS if m not in self.regions]
-        if missing:
-            raise RuntimeError(f"No screen region for {missing}. Run calibrate first.")
-        self.active = [m for m in ALL_METRICS if m in self.regions]
+        self.last_ok = time.perf_counter()
+        self.last_detect = 0.0
+        self.set_active()
+
+    async def ensure_layout(self, wait: float = 0.0) -> list[str]:
+        """Use saved boxes, or find Rouvy's numbers automatically."""
+        if all(m in self.regions for m in METRICS):
+            return ["using saved boxes"]
+        deadline = time.perf_counter() + wait
+        while True:
+            ok, notes = await self.autodetect()
+            if ok:
+                return notes
+            if time.perf_counter() >= deadline:
+                raise RuntimeError(
+                    "Couldn't find Rouvy's numbers on screen (" + "; ".join(notes) + ").\n"
+                    "Start a ride so the dashboard is showing with Rouvy in front, "
+                    "or run calibrate to mark the numbers by hand.")
+            await asyncio.sleep(2.0)
+
+    async def maybe_redetect(self, vals: dict) -> bool:
+        """If nothing has read for 10 s (Rouvy resized or moved), look again."""
+        now = time.perf_counter()
+        if vals.get("power") is not None or vals.get("speed") is not None:
+            self.last_ok = now
+            return False
+        if now - self.last_ok < 10 or now - self.last_detect < 10:
+            return False
+        if self.cfg.get("auto_detect", True) is False:
+            return False
+        ok, _ = await self.autodetect()
+        if ok:
+            print("\n[layout] Rouvy's numbers moved; found them again.")
+            self.last_ok = now
+        return ok
+
+    def set_active(self) -> None:
+        want_hr = bool(self.cfg.get("broadcast_hr", False))
+        self.active = [m for m in ALL_METRICS if m in self.regions
+                       and (m != "heart_rate" or want_hr)]
         self.last_raw: dict[str, str] = {}
         self.last_ms = 0.0
 
-    def grab(self, metric: str):
+    def clamp(self, r: dict) -> dict:
+        """Keep a capture box on screen (boxes near an edge can poke past it)."""
+        v = self.sct.monitors[0]
+        l = max(r["left"], v["left"])
+        t = max(r["top"], v["top"])
+        rr = min(r["left"] + r["width"], v["left"] + v["width"])
+        b = min(r["top"] + r["height"], v["top"] + v["height"])
+        return {"left": l, "top": t, "width": max(1, rr - l), "height": max(1, b - t)}
+
+    def grab_rect(self, r: dict):
         from PIL import Image
-        r = units_region(self.cfg) if metric == "units" else self.regions[metric]
+        r = self.clamp(r)
         shot = self.sct.grab({"left": r["left"], "top": r["top"],
                               "width": r["width"], "height": r["height"]})
         return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
+    async def ocr_boxes(self, img) -> list[dict]:
+        if IS_MAC:
+            return await asyncio.to_thread(mac_ocr_boxes, self.mac_ocr, img)
+        from winrt.windows.graphics.imaging import (
+            SoftwareBitmap, BitmapPixelFormat, BitmapAlphaMode)
+        from winrt.windows.media.ocr import OcrEngine
+        scale = 1.0
+        try:
+            limit = int(OcrEngine.max_image_dimension)
+        except Exception:
+            limit = 2600
+        if max(img.size) > limit:
+            scale = limit / max(img.size)
+            img = img.resize((int(img.width * scale), int(img.height * scale)))
+        rgba = img.convert("RGBA")
+        bmp = SoftwareBitmap.create_copy_from_buffer(
+            rgba.tobytes("raw", "BGRA"), BitmapPixelFormat.BGRA8, rgba.width, rgba.height,
+            BitmapAlphaMode.PREMULTIPLIED)
+        res = await self.engine.recognize_async(bmp)
+        out = []
+        for line in res.lines:
+            for w in line.words:
+                r = w.bounding_rect
+                out.append({"text": w.text, "x": r.x / scale, "y": r.y / scale,
+                            "w": r.width / scale, "h": r.height / scale})
+        return out
+
+    async def detect_async(self) -> tuple[dict, list[str]]:
+        """Find the numbers in the lower-left part of the screen."""
+        mon = self.sct.monitors[min(int(self.cfg.get("monitor", 1)), len(self.sct.monitors) - 1)]
+        area = {"left": mon["left"], "top": mon["top"] + int(mon["height"] * 0.5),
+                "width": int(mon["width"] * 0.5), "height": mon["height"] - int(mon["height"] * 0.5)}
+        img = self.grab_rect(area)
+        scale = img.width / area["width"]          # 2.0 on Retina Macs
+        tokens = []
+        for variant in (img, white_text_mask(img)):
+            try:
+                for t in await self.ocr_boxes(variant):
+                    tokens.append({"text": t["text"],
+                                   "x": area["left"] + t["x"] / scale, "y": area["top"] + t["y"] / scale,
+                                   "w": t["w"] / scale, "h": t["h"] / scale})
+            except Exception as e:
+                last_err = e
+        return layout_from_tokens(tokens, want_hr=bool(self.cfg.get("broadcast_hr", False)))
+
+    async def autodetect(self) -> tuple[bool, list[str]]:
+        self.last_detect = time.perf_counter()
+        regions, notes = await self.detect_async()
+        if all(m in regions for m in METRICS):
+            self.apply_regions(regions)
+            return True, notes
+        return False, notes
+
+    def apply_regions(self, regions: dict) -> None:
+        self.regions = regions
+        self.cfg["regions"] = regions
+        saved = load_config()
+        saved["regions"] = regions
+        save_config(saved)
+        self.set_active()
+
+    def grab(self, metric: str):
+        r = units_region(self.cfg) if metric == "units" else self.regions[metric]
+        return self.grab_rect(r)
 
     async def ocr(self, img, tallest_first: bool = False) -> str:
         """Read text. tallest_first puts the biggest text first (live power is
@@ -543,7 +822,9 @@ class ScreenReader:
                     out[m] = None
                     continue
                 img = preprocess(raw, self.cfg.get("binarize", True))
-                txt = await self.ocr(img, tallest_first=(m == "power"))
+                # Biggest text first: the live numbers are always larger than
+                # labels like AVG, Z1, BPM or RPM.
+                txt = await self.ocr(img, tallest_first=True)
             except Exception as e:  # keep going; a single bad frame is fine
                 txt = f"<err {e}>"
                 if not getattr(self, "_err_logged", False):
@@ -902,7 +1183,11 @@ def status_line(cfg, live, ble, extra="") -> str:
 async def cmd_run(cfg: dict, simulate: bool = False) -> None:
     live = Live()
     reader = None if simulate else ScreenReader(cfg)
-    want_hr = bool(cfg.get("broadcast_hr", True)) and (
+    if reader is not None:
+        print("Finding Rouvy's numbers on screen...")
+        for n in await reader.ensure_layout(wait=30):
+            print(f"  {n}")
+    want_hr = bool(cfg.get("broadcast_hr", False)) and (
         simulate or "heart_rate" in (cfg.get("regions") or {}))
     output = str(cfg.get("output", "ble")).lower()
     use_ble = output in ("ble", "both")
@@ -957,6 +1242,7 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
                 if await units.maybe_check(reader):
                     filters["speed"] = make_filters(cfg)["speed"]  # units changed
                 vals = await reader.read_all()
+                await reader.maybe_redetect(vals)
                 now = time.perf_counter()
                 for m in reader.active:
                     filters[m].push(vals[m], now)
@@ -995,6 +1281,7 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
 async def screen_loop(cfg: dict, live: "Live", status: dict) -> None:
     """Read the screen forever into `live` (used by the Mac app)."""
     reader = ScreenReader(cfg)
+    await reader.ensure_layout(wait=60)
     filters = make_filters(cfg)
     units = UnitsWatcher(cfg)
     period = 1.0 / max(1.0, float(cfg.get("ocr_hz", 4)))
@@ -1005,6 +1292,7 @@ async def screen_loop(cfg: dict, live: "Live", status: dict) -> None:
         if await units.maybe_check(reader):
             filters["speed"] = make_filters(cfg)["speed"]
         vals = await reader.read_all()
+        await reader.maybe_redetect(vals)
         now = time.perf_counter()
         for m in reader.active:
             filters[m].push(vals[m], now)
@@ -1051,6 +1339,8 @@ class UnitsWatcher:
 
 async def cmd_test_ocr(cfg: dict, seconds: float) -> None:
     reader = ScreenReader(cfg)
+    for n in await reader.ensure_layout(wait=10):
+        print(f"Layout: {n}")
     reader.save_debug()
     units = UnitsWatcher(cfg, every=2.0)
     print(f"Saved crops to {DEBUG_DIR} (*_raw.png = what it sees, *_ocr.png = what OCR gets)")
@@ -1109,7 +1399,7 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
     tkimg = ImageTk.PhotoImage(img)
     canvas.create_image(0, 0, image=tkimg, anchor="nw")
 
-    order = list(ALL_METRICS)
+    order = list(METRICS) + (list(OPTIONAL) if cfg.get("broadcast_hr") else [])
     colors = {"power": "#ff3b30", "cadence": "#34c759", "speed": "#0a84ff", "heart_rate": "#ff9f0a"}
     labels = {"power": "POWER", "cadence": "CADENCE", "speed": "SPEED", "heart_rate": "HEART RATE"}
     state = {"i": 0, "start": None, "rect": None, "boxes": {}}
@@ -1213,6 +1503,25 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
     print("Next: run test-ocr.bat during a ride to watch the readings live.")
 
 
+async def cmd_autodetect(cfg: dict, delay: int) -> None:
+    if delay > 0:
+        print(f"Switch to Rouvy now (ride screen with numbers showing). Looking in {delay} s...")
+        for i in range(delay, 0, -1):
+            print(f"  {i}...", flush=True)
+            await asyncio.sleep(1)
+    cfg["regions"] = {}
+    reader = ScreenReader(cfg)
+    ok, notes = await reader.autodetect()
+    for n in notes:
+        print(f"  {n}")
+    if not ok:
+        print("\nCouldn't find all the numbers. Make sure a Rouvy ride is on screen with the\n"
+              "dashboard visible, then try again, or use calibrate to mark them by hand.")
+        return
+    print(f"Saved boxes to {CONFIG_PATH}.")
+    await quick_check(cfg)
+
+
 async def quick_check(cfg: dict) -> None:
     reader = ScreenReader(cfg)
     reader.save_debug()
@@ -1273,6 +1582,8 @@ def main() -> None:
     t.add_argument("--units", choices=["auto", "mph", "kmh"])
     sub.add_parser("simulate", help="broadcast fake data to test pairing")
     sub.add_parser("ant-check", help="check that the ANT+ stick is usable")
+    a = sub.add_parser("autodetect", help="find Rouvy's numbers automatically (replaces calibrate)")
+    a.add_argument("--delay", type=int, default=5, help="seconds to switch to Rouvy first")
     sub.add_parser("ocr-selftest", help="read a generated '245' image (no screen needed)")
     r = sub.add_parser("run", help="read Rouvy and broadcast")
     for p in (r, sub.choices["simulate"]):
@@ -1295,6 +1606,8 @@ def main() -> None:
             if args.monitor:
                 cfg["monitor"] = args.monitor
             cmd_calibrate(cfg, args.delay)
+        elif args.cmd == "autodetect":
+            asyncio.run(cmd_autodetect(cfg, args.delay))
         elif args.cmd == "ocr-selftest":
             from PIL import Image, ImageDraw, ImageFont
             img = Image.new("RGB", (240, 100), (30, 30, 50))

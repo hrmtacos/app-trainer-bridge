@@ -21,7 +21,7 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 1. [What you need](#what-you-need)
 2. [Install](#install)
 3. [Step 1: Test pairing with fake data](#step-1-test-pairing-with-fake-data)
-4. [Step 2: Mark the numbers on screen (calibrate)](#step-2-mark-the-numbers-on-screen-calibrate)
+4. [Step 2: Finding the numbers (automatic)](#step-2-finding-the-numbers-automatic)
 5. [Step 3: Check the readings](#step-3-check-the-readings)
 6. [Step 4: Ride](#step-4-ride)
 7. [Speed units (mph / km/h)](#speed-units-mph--kmh)
@@ -82,22 +82,37 @@ unit get along.
 The window shows `Power: connected | Speed: connected` once the Edge is
 paired. Close the window to stop.
 
-## Step 2: Mark the numbers on screen (calibrate)
-The app needs to know where on the screen Rouvy shows each number.
+## Step 2: Finding the numbers (automatic)
+**There's normally nothing to do.** When you start `run.bat` (or
+`mac-run.command`) with a Rouvy ride on screen, the app reads the lower-left
+part of the screen and finds the numbers itself:
 
-1. Start a ride in Rouvy so the dashboard numbers are showing. Run Rouvy
-   full screen or maximized, the way you normally ride.
-2. Double-click **`calibrate.bat`**. You have **5 seconds** to switch to Rouvy.
+- **Power:** the biggest number, the one followed by `W`
+- **Speed:** the decimal number (confirmed by the `MI/H` or `KM/H` label)
+- **Cadence:** the number above `RPM` (or the rightmost number in the speed row)
+
+It works at any Rouvy interface size. If the numbers move mid-ride (you
+resize Rouvy or change its interface size), the app notices after about 10
+seconds of no readings and finds them again.
+
+To re-detect on purpose, run **`autodetect.bat`** (Mac:
+`bash mac-autodetect.command`), switch to Rouvy within 5 seconds, and it
+prints what it found and reads each number once to confirm.
+
+### Manual calibration (fallback)
+If automatic detection can't find a number, mark the boxes by hand:
+
+1. Start a ride in Rouvy so the dashboard numbers are showing.
+2. Double-click **`calibrate.bat`** (Mac: `bash mac-calibrate.command`).
+   You have **5 seconds** to switch to Rouvy.
 3. The screen freezes on a screenshot. Drag a box around each number, in
-   this order: **POWER → CADENCE → SPEED → HEART RATE**. The banner at the
-   top tells you which one is next. Heart rate is optional: press **S** to
-   skip it.
+   this order: **POWER → CADENCE → SPEED** (then **HEART RATE** if heart
+   rate is turned on). The banner at the top tells you which is next.
 4. Press **Enter** to save. **Backspace** redoes the last box,
    **Esc** cancels.
 
-The app immediately reads each box once and prints what it got, including
-whether it detected mph or km/h. If everything matches the screen, you're
-done.
+The app immediately reads each box once and prints what it got. Saved boxes
+are used until you run autodetect again.
 
 ### Where to draw the boxes
 ![Where to draw the boxes](docs/calibration-example.png)
@@ -110,8 +125,8 @@ done.
   heart icon. Leave room for `25.0`. Don't include the `MI/H` label below.
 - **Cadence:** start just right of the cadence icon. Leave room for `110`.
   Don't include the `RPM` label below.
-- **Heart rate (optional):** start just right of the heart icon. Leave room
-  for `180`. Don't include the `BPM` label below.
+- **Heart rate (only if turned on):** start just right of the heart icon.
+  Leave room for `180`. Don't include the `BPM` label below.
 
 **The one rule: no icons inside a box.** In testing, a speed box that
 included the speedometer icon read `13.6` as `713.8`. Extra empty space
@@ -174,9 +189,13 @@ The Edge shows speed in whatever units the Edge itself is set to; this
 setting only tells the bridge how to read Rouvy's number.
 
 ## Heart rate
-If you calibrated a heart-rate box, the bridge also broadcasts a standard
-Bluetooth **Heart Rate** sensor with the number Rouvy shows. Add it on the
-Edge like the other sensors.
+**Off by default.** Pair your heart-rate strap to the head unit directly:
+that's better data, and on Garmin Edge units the Mac version can only send
+one sensor anyway.
+
+To turn it on, set `"broadcast_hr": true` in `config.json`. The app then
+also reads Rouvy's heart-rate number and broadcasts a standard **Heart Rate**
+sensor (Windows Bluetooth, ANT+, or the Mac with `--all`).
 
 **When to use it, and when not to:**
 - **Use it** if your strap only allows one Bluetooth connection and Rouvy
@@ -187,9 +206,7 @@ Edge like the other sensors.
   HRV logging). Screen reading also adds up to a second of delay.
 
 If Rouvy shows no heart rate (`--` or blank), the bridge sends nothing, so
-the Edge shows no heart rate rather than a wrong one. To turn heart rate
-off, set `"broadcast_hr": false` in `config.json` or re-run calibrate and
-press **S** at the heart-rate step.
+the Edge shows no heart rate rather than a wrong one.
 
 ## ANT+ output (USB stick)
 Every Garmin Edge accepts ANT+ power, speed and heart-rate sensors, and
@@ -260,12 +277,13 @@ On a Mac, the whole app runs on one machine: Rouvy, screen reading
 | Step | Command |
 |---|---|
 | Pairing test (fake data) | `bash mac-simulate.command` |
-| Mark the numbers in Rouvy | `bash mac-calibrate.command` |
+| Ride (finds the numbers itself) | `bash mac-run.command` |
 | Check the readings | `bash mac-test-ocr.command` |
-| Ride | `bash mac-run.command` |
+| Re-detect the numbers | `bash mac-autodetect.command` |
+| Mark the numbers by hand (fallback) | `bash mac-calibrate.command` |
 
-Calibration and the reading check work exactly as described in
-[Step 2](#step-2-mark-the-numbers-on-screen-calibrate) and
+Number detection, calibration and the reading check work as described in
+[Step 2](#step-2-finding-the-numbers-automatic) and
 [Step 3](#step-3-check-the-readings). Speed units are detected
 automatically, the same as on Windows.
 
@@ -300,15 +318,16 @@ Python through the Mac's firewall.
 | Setting | Default | What it does |
 |---|---|---|
 | `speed_units` | `"auto"` | `"auto"` (read from screen), `"mph"`, or `"kmh"` |
-| `broadcast_hr` | `true` | Broadcast heart rate when a heart-rate box is calibrated |
+| `broadcast_hr` | `false` | Also read and broadcast heart rate (see [Heart rate](#heart-rate)) |
+| `auto_detect` | `true` | Find Rouvy's numbers again if they move mid-ride |
 | `output` | `"ble"` | `"ble"` (Bluetooth), `"ant"` (USB ANT+ stick), `"both"`, or `"relay"` (to a Mac) |
 | `relay_host` | `""` | The Mac's IP address for relay output |
 | `mode` | `"cps_csc"` | Bluetooth sensors to show (see below) |
 | `wheel_circumference_mm` | `2096` | Must match the speed sensor's wheel size on the Edge |
 | `ocr_hz` | `4` | Screen reads per second |
-| `notify_hz` | `2` | Bluetooth updates per second |
+| `notify_hz` | `4` | Bluetooth updates per second (ANT+ is always 4, Mac always 4) |
 | `stale_seconds` | `3.0` | Send zeros after this long without a good reading |
-| `regions` | set by calibrate | Screen boxes for each number |
+| `regions` | found automatically | Screen boxes for each number |
 | `monitor` | `1` | Which display Rouvy is on (1 = primary) |
 
 **Modes** (also available as `run.bat --mode ...`):
@@ -320,7 +339,8 @@ Python through the Mac's firewall.
   sensor indoors. Pair it on the Edge as a trainer. Any resistance commands
   the Edge sends are acknowledged and ignored, so it can't affect Rouvy.
 
-**Rouvy on a second monitor:** run `calibrate.bat --monitor 2`.
+**Rouvy on a second monitor:** set `"monitor": 2` in `config.json`, then run
+`autodetect.bat`.
 
 ## Troubleshooting
 
