@@ -1,9 +1,11 @@
 # Trainer Bridge
 
-Reads **power, cadence, speed and heart rate** off the Rouvy screen on a Windows PC or Mac and
-broadcasts them as standard sensors that a Garmin Edge (or any head unit)
-can pair with: over **Bluetooth** from the PC, or over **ANT+** from a USB
-ANT+ stick.
+**Runs on Windows and macOS.**
+
+Reads **power, cadence and speed** (and optionally heart rate) off the
+Rouvy screen and broadcasts them as standard sensors that a Garmin Edge (or
+any head unit) can pair with: over **Bluetooth** from a Mac or PC, or over
+**ANT+** from a USB ANT+ stick.
 
 **Why:** if your trainer is connected to Rouvy (wired or wireless), pairing
 your head unit to the trainer as well can cause power/speed dropouts, two
@@ -14,6 +16,28 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 > Not affiliated with or endorsed by ROUVY, Garmin, or Wahoo. All trademarks
 > belong to their owners. The app only reads your own screen; it doesn't
 > modify Rouvy or your trainer. Use at your own risk.
+
+## Which setup should I use?
+
+| Rouvy runs on | Head unit | Use | Status |
+|---|---|---|---|
+| **Mac** | Garmin Edge | [Mac version](#mac-version) (Bluetooth) | ✅ Tested on Edge 1060: power, cadence, speed |
+| **Windows** | Garmin Edge | [ANT+ USB stick](#ant-output-usb-stick) | Built; Edge test pending |
+| **Windows** | Garmin Edge | Windows Bluetooth | ❌ Edge doesn't list Windows sensors ([why](#windows-bluetooth-and-garmin-edge)) |
+| **Windows** | Garmin Edge, no ANT+ stick | Windows reads, Mac broadcasts ([relay](#relay-mode-rouvy-on-windows-bluetooth-from-a-mac)) | Should work: Mac side tested, full relay not yet |
+| Windows | Other head units | Windows Bluetooth | Untested; may work |
+
+### Quick start
+**Mac** (details in [Mac version](#mac-version)):
+```bash
+bash mac-setup.command        # once; needs Python 3.10+ from python.org
+bash mac-simulate.command     # pairing test with fake data
+bash mac-run.command          # ride: finds Rouvy's numbers automatically
+```
+
+**Windows** (details in [Install](#install)): run `setup.bat` once, then
+`simulate.bat` to test pairing and `run.bat` to ride. With an ANT+ stick:
+`run.bat --output ant`.
 
 ---
 
@@ -30,12 +54,16 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 10. [Mac version](#mac-version)
 11. [Ride logs](#ride-logs)
 12. [Settings](#settings)
-13. [Troubleshooting](#troubleshooting)
-14. [How it works](#how-it-works)
+13. [Troubleshooting (Windows)](#troubleshooting)
+14. [macOS troubleshooting](#macos-troubleshooting)
+15. [How it works](#how-it-works)
 
 ---
 
 ## What you need
+*This section and the steps below are for **Windows**. For macOS, see the
+[Mac version](#mac-version).*
+
 - **Windows 10 (version 1803 or later) or Windows 11**, running Rouvy
 - **Bluetooth that can act as a sensor** ("peripheral role"). Most built-in
   Intel and Realtek Bluetooth from the last several years can. The app checks
@@ -388,6 +416,7 @@ then unplug and replug the stick. Run `ant-check.bat` to confirm.
 Close Zwift, Garmin Express, TrainerRoad or anything else that uses ANT+,
 then retry.
 
+### Windows Bluetooth and Garmin Edge
 **Garmin Edge doesn't find the Bluetooth sensors (known limitation)**
 Tested on an Edge 1060 with an Intel adapter on Windows 11: Windows
 advertises the sensors correctly (a phone running nRF Connect sees and
@@ -439,6 +468,73 @@ recognition" included.
 **Power on the Edge looks smoother than usual**
 The bridge sends whatever number Rouvy displays. If Rouvy averages its
 displayed power, the Edge records that average.
+
+## macOS troubleshooting
+
+**`mac-setup.command` says Python 3.10 or newer is needed**
+macOS's built-in Python is 3.9, and its window toolkit can't show the
+calibration screen. Install the latest Python from
+[python.org](https://www.python.org/downloads/macos/), then run
+`bash mac-setup.command` again. It finds the new Python and rebuilds its
+environment automatically.
+
+**Double-clicking a `.command` file does nothing or says it can't be opened**
+macOS blocks scripts downloaded from the internet. Run them from Terminal
+instead: `bash mac-run.command` (from inside the app folder). To get there,
+type `cd ` (with a space) in Terminal, drag the folder in, and press Return.
+
+**Terminal isn't in the Screen Recording list**
+System Settings → Privacy & Security → Screen & System Audio Recording →
+click **+**, go to **Applications → Utilities**, choose **Terminal**, and
+turn it on. Then **quit Terminal completely (Cmd+Q) and reopen it**:
+permission changes only apply to a freshly started Terminal.
+
+**Readings are blank, or the app says boxes "captured a blank image"**
+Screen Recording isn't active yet (see above), or Rouvy isn't visible.
+Without the permission, macOS only shows the app your wallpaper.
+
+**"Bluetooth permission denied"**
+System Settings → Privacy & Security → Bluetooth → turn on **Terminal**,
+then quit and reopen Terminal.
+
+**The Edge finds only one sensor (often heart rate), or no power/speed**
+The Edge uses only one sensor per Bluetooth device. The Mac version sends a
+single **power meter that also carries cadence and speed**, which is what
+you want. If you're running with `--all`, drop it. Pair your heart-rate
+strap to the Edge directly.
+
+**The Edge sees the speed sensor but fails to connect**
+Fixed in current versions (the speed sensor was missing a required control
+point). Download the latest version.
+
+**Every number reads "11", or errors mention `key does not exist`**
+Fixed in current versions (an Apple text-recognition call). Update, then
+run `bash mac-ocr-selftest.command`: it should print `read: '245'`.
+
+**Power is way too high or too low (for example AVG power instead of live)**
+Fixed in current versions: power is taken from the biggest number with a
+`W` after it, and readings that lose digits are held back. If it still
+happens, send the [ride log](#ride-logs) and its snapshots.
+
+**The app can't find Rouvy's numbers**
+Make sure a ride is in progress with the dashboard showing and Rouvy in
+front. If it still fails, mark them by hand with
+`bash mac-calibrate.command`.
+
+**Numbers stop updating mid-ride**
+Something covered Rouvy, the screen locked, or the display went to sleep.
+`mac-run.command` keeps the Mac and display awake while it runs; also check
+that no screen saver or Hot Corner kicks in during rides.
+
+**The Edge drops the sensor after the Mac sleeps or Bluetooth restarts**
+Stop the app (Ctrl+C), start it again, and give the Edge 10–20 seconds to
+reconnect. If it doesn't, remove TrainerBridge from the Edge's sensors and
+add it again.
+
+**Relay mode: the Mac says "waiting for data"**
+Both computers must be on the same network. Allow Python through the Mac's
+firewall (System Settings → Network → Firewall), and check that your router
+doesn't isolate Wi-Fi devices from each other (UDP port 47800).
 
 ## How it works
 1. Captures the screen boxes you marked, about 4 times a second, plus the
