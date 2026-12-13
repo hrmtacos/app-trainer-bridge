@@ -143,6 +143,37 @@ def make_filters(cfg: dict) -> dict:
     return out
 
 
+def list_monitors() -> None:
+    import mss
+    with mss.mss() as sct:
+        mons = sct.monitors[1:]
+    print("Screens (use the number with --monitor):")
+    for i, m in enumerate(mons, 1):
+        tag = "  (main)" if m["left"] == 0 and m["top"] == 0 else ""
+        print(f"  {i}: {m['width']} x {m['height']} at ({m['left']}, {m['top']}){tag}")
+
+
+def apply_monitor(cfg: dict, n: int | None) -> None:
+    """Switch screens. Saved boxes belong to the old screen, so they're cleared
+    and the numbers are found again automatically."""
+    if not n:
+        return
+    import mss
+    with mss.mss() as sct:
+        count = len(sct.monitors) - 1
+    if not 1 <= n <= count:
+        raise RuntimeError(f"There's no screen {n}; this computer has {count}. "
+                           "Run the monitors command to see them.")
+    saved = load_config()
+    if int(saved.get("monitor", 1)) != n:
+        saved["regions"] = {}
+        cfg["regions"] = {}
+        print(f"Using screen {n}. Saved number positions cleared; they'll be found again.")
+    saved["monitor"] = n
+    cfg["monitor"] = n
+    save_config(saved)
+
+
 def set_dpi_aware() -> None:
     """Make screen coordinates real pixels, so boxes line up at 125%/150% scaling."""
     if sys.platform != "win32":
@@ -1696,10 +1727,13 @@ def main() -> None:
     t = sub.add_parser("test-ocr", help="print readings without Bluetooth")
     t.add_argument("--seconds", type=float, default=30)
     t.add_argument("--units", choices=["auto", "mph", "kmh"])
+    t.add_argument("--monitor", type=int, help="screen number Rouvy is on (saved)")
     sub.add_parser("simulate", help="broadcast fake data to test pairing")
     sub.add_parser("ant-check", help="check that the ANT+ stick is usable")
+    sub.add_parser("monitors", help="list screens and their numbers")
     a = sub.add_parser("autodetect", help="find Rouvy's numbers automatically (replaces calibrate)")
     a.add_argument("--delay", type=int, default=5, help="seconds to switch to Rouvy first")
+    a.add_argument("--monitor", type=int, help="screen number Rouvy is on (saved)")
     sub.add_parser("ocr-selftest", help="read a generated '245' image (no screen needed)")
     dc = sub.add_parser("dircon-check", help="read-only test of the trainer's Wahoo Direct Connect")
     dc.add_argument("--host", help="trainer IP (found automatically if omitted)")
@@ -1710,6 +1744,7 @@ def main() -> None:
     for p in (r, sub.choices["simulate"]):
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
         p.add_argument("--units", choices=["auto", "mph", "kmh"])
+        p.add_argument("--monitor", type=int, help="screen number Rouvy is on (saved)")
         p.add_argument("--no-hr", action="store_true", help="don't broadcast heart rate")
         p.add_argument("--output", choices=["ble", "ant", "both", "relay"],
                        help="Bluetooth, ANT+ stick, both, or relay to a Mac")
@@ -1723,7 +1758,11 @@ def main() -> None:
     if getattr(args, "units", None):
         cfg["speed_units"] = args.units
     try:
-        if args.cmd == "calibrate":
+        if args.cmd != "calibrate":
+            apply_monitor(cfg, getattr(args, "monitor", None))
+        if args.cmd == "monitors":
+            list_monitors()
+        elif args.cmd == "calibrate":
             if args.monitor:
                 cfg["monitor"] = args.monitor
             cmd_calibrate(cfg, args.delay)

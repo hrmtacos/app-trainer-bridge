@@ -95,6 +95,7 @@ bash mac-run.command          # ride: finds Rouvy's numbers automatically
 | Find the numbers again | `bash mac-autodetect.command` | `autodetect.bat` |
 | Mark the numbers by hand | `bash mac-calibrate.command` | `calibrate.bat` |
 | Check the ANT+ stick | | `ant-check.bat` |
+| List screens (for a TV or second display) | `bash mac-monitors.command` | `monitors.bat` |
 
 **Mac:** open **Terminal**, type `cd ` (with a space), drag the app folder
 into the window, and press Return; then type the commands. Double-clicking
@@ -425,8 +426,13 @@ Mac has its own options, see [Mac version](#mac-version)):
   sensor indoors. Pair it on the Edge as a trainer. Any resistance commands
   the Edge sends are acknowledged and ignored, so it can't affect Rouvy.
 
-**Rouvy on a second monitor:** set `"monitor": 2` in `config.json`, then run
-`autodetect.bat` (Mac: `bash mac-autodetect.command`).
+**Rouvy on a TV or second display:** list your screens with
+`bash mac-monitors.command` (Windows: `monitors.bat`), then add
+`--monitor N` to the ride command, e.g. `bash mac-run.command --monitor 2`
+or `run.bat --monitor 2`. The choice is saved, so you only need it once;
+switching screens clears the saved number positions and the app finds them
+again on the new screen. `--monitor` also works with test-ocr, autodetect,
+simulate and calibrate.
 
 ## Troubleshooting
 

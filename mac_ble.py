@@ -334,6 +334,8 @@ def main():
                          "one sensor per device)")
     ap.add_argument("--all", action="store_true",
                     help="advertise power, speed and HR as separate sensors (other head units)")
+    ap.add_argument("--monitor", type=int, help="screen number Rouvy is on, e.g. your TV (saved). "
+                    "See: bash mac-monitors.command")
     ap.add_argument("--ftms", action="store_true",
                     help="one smart-trainer sensor with power, cadence and speed (plus HR unless --no-hr)")
     args = ap.parse_args()
@@ -355,6 +357,12 @@ def main():
     screen_live, screen_status, cfg = None, {}, None
     if args.mode == "run":
         cfg = tb.load_config()
+        try:
+            tb.apply_monitor(cfg, args.monitor)
+        except RuntimeError as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+        print(f"Reading Rouvy on screen {cfg.get('monitor', 1)}.")
         if not all(m in (cfg.get("regions") or {}) for m in tb.METRICS):
             print("No saved boxes: will find Rouvy's numbers automatically once a ride is on screen.")
         try:
