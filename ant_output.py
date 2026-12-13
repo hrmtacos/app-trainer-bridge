@@ -13,8 +13,13 @@ which covers Garmin, Wahoo and most generic sticks) running the WinUSB driver
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
+
+# openant warns on exit that it can't "re-attach the kernel driver". That only
+# exists on Linux; on Windows and macOS the message is harmless noise.
+logging.getLogger("openant.base.driver").setLevel(logging.ERROR)
 
 ANT_VID = 0x0FCF
 ANT_PIDS = {0x1008: "ANTUSB2", 0x1009: "ANTUSB-m"}
