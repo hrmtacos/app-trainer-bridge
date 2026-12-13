@@ -366,9 +366,13 @@ Rouvy's speed to read off the screen.
 connection while Rouvy is connected:
 
 1. Start a Rouvy ride with the trainer on Direct Connect as usual.
-2. Run `dircon-check.bat` (Mac: `bash mac-dircon-check.command`). It finds
-   the trainer automatically; if it doesn't, add `--host 192.168.x.x` with
-   the trainer's IP address from your router.
+2. Run `dircon-check.bat` (Mac: `bash mac-dircon-check.command`). It lists
+   the Wahoo trainers it finds on your network. **With more than one, it asks
+   which is yours** and remembers the choice. Other ways to choose:
+   - `--name 50A4`: the trainer whose name contains `50A4` (the last
+     characters shown in the Wahoo app or the list)
+   - `--pick`: forget the saved choice and ask again
+   - `--host 192.168.x.x`: connect by IP address if it isn't found
 3. Pedal for 30 seconds and watch both the printed power/cadence **and
    Rouvy**: does Rouvy stay connected the whole time?
 

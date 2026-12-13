@@ -1703,6 +1703,8 @@ def main() -> None:
     sub.add_parser("ocr-selftest", help="read a generated '245' image (no screen needed)")
     dc = sub.add_parser("dircon-check", help="read-only test of the trainer's Wahoo Direct Connect")
     dc.add_argument("--host", help="trainer IP (found automatically if omitted)")
+    dc.add_argument("--name", help="pick the trainer whose name contains this, e.g. 50A4")
+    dc.add_argument("--pick", action="store_true", help="ignore the saved trainer and choose again")
     dc.add_argument("--seconds", type=float, default=30)
     r = sub.add_parser("run", help="read Rouvy and broadcast")
     for p in (r, sub.choices["simulate"]):
@@ -1729,7 +1731,13 @@ def main() -> None:
             asyncio.run(cmd_autodetect(cfg, args.delay))
         elif args.cmd == "dircon-check":
             import dircon
-            dircon.check(args.host, args.seconds)
+
+            def remember(t):
+                saved_cfg = load_config()
+                saved_cfg["trainer"] = t
+                save_config(saved_cfg)
+            dircon.check(args.host, args.seconds, name=args.name,
+                         saved=None if args.pick else cfg.get("trainer"), on_pick=remember)
         elif args.cmd == "ocr-selftest":
             from PIL import Image, ImageDraw, ImageFont
             img = Image.new("RGB", (240, 100), (30, 30, 50))

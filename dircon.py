@@ -267,18 +267,48 @@ class DirconReader:
                 time.sleep(2.0)
 
 
-def check(host: str | None, seconds: float) -> None:
+def pick_trainer(name_filter: str | None = None, saved: dict | None = None,
+                 interactive: bool = True) -> tuple[str, str, int] | None:
+    """Find trainers and choose one: by --name, by the saved choice, or by asking."""
+    print("Looking for Wahoo Direct Connect trainers on the network...")
+    found = sorted(set(discover()), key=lambda f: f[0])
+    if not found:
+        print("None found. If you know the trainer's IP address, run again with "
+              "--host 192.168.x.x (look in your router's device list for 'Wahoo' or 'KICKR').")
+        return None
+    for i, (name, ip, port) in enumerate(found, 1):
+        print(f"  {i}. {name}  ({ip})")
+    if name_filter:
+        hits = [f for f in found if name_filter.lower() in f[0].lower()]
+        if len(hits) == 1:
+            return hits[0]
+        print(f"--name '{name_filter}' matched {len(hits)} trainers; pick one below.")
+    elif saved and saved.get("name"):
+        hits = [f for f in found if f[0] == saved["name"]]
+        if hits:
+            print(f"Using your saved trainer: {hits[0][0]}")
+            return hits[0]
+    if len(found) == 1:
+        return found[0]
+    if not interactive:
+        return None
+    while True:
+        ans = input(f"Which trainer? Enter 1-{len(found)}: ").strip()
+        if ans.isdigit() and 1 <= int(ans) <= len(found):
+            return found[int(ans) - 1]
+
+
+def check(host: str | None, seconds: float, name: str | None = None,
+          saved: dict | None = None, on_pick=None) -> None:
     """Read-only test: list services and print live power/cadence."""
     if not host:
-        print("Looking for Wahoo Direct Connect trainers on the network...")
-        found = discover()
-        if not found:
-            print("None found by name. If you know the trainer's IP address, run again with "
-                  "--host 192.168.x.x (look in your router's device list for 'Wahoo' or 'KICKR').")
+        choice = pick_trainer(name, saved)
+        if not choice:
             return
-        for name, ip, port in found:
-            print(f"  found {name} at {ip}:{port}")
-        _, host, port = found[0]
+        tname, host, port = choice
+        if on_pick:
+            on_pick({"name": tname, "host": host, "port": port})
+            print(f"Saved {tname} as your trainer (change it with --pick).")
     else:
         port = PORT
     print(f"\nConnecting to {host}:{port} (read-only; nothing is ever written to the trainer)...")
