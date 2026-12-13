@@ -281,6 +281,9 @@ def parse_number(text: str, metric: str) -> float | None:
         # No W found: ignore the number labeled AVG (Rouvy's ride average).
         text = re.sub(r"(?i)\b(AVG|AVE|AV6|A\s*V\s*G)\b[\s:]*[0-9OoDQlIi|!SsB.,]+", " ", text)
     nums = []
+    # Icons next to a number get read as stray symbols glued to it, e.g. the
+    # speedometer as "(23.8" or "@21.7". Strip those from the front of words.
+    text = re.sub(r"(?<!\S)[(\[{<@©®°•*~'\"`^_-]+(?=[0-9OoDQlIi|!SsB])", "", text)
     for tok in text.split():
         # A unit printed after the number ("W", "rpm", "mph") may be misread as
         # letters like "IN" or "l". Only fix look-alike letters in a token that
