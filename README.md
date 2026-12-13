@@ -292,6 +292,11 @@ sensor (Windows Bluetooth, ANT+, or the Mac with `--all`).
 If Rouvy shows no heart rate (`--` or blank), the bridge sends nothing, so
 the Edge shows no heart rate rather than a wrong one.
 
+Either way, the app **reads and logs** Rouvy's heart rate whenever it's on
+screen (columns `heart_rate_raw` and `heart_rate_read` in the
+[ride log](#ride-logs)), for troubleshooting. `heart_rate_sent` stays blank
+unless broadcasting is turned on.
+
 ## ANT+ output (USB stick)
 Every Garmin Edge accepts ANT+ power, speed and heart-rate sensors, and
 ANT+ sensors simply broadcast, so there's nothing for the head unit to

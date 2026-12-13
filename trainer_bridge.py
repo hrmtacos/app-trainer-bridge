@@ -745,9 +745,9 @@ class ScreenReader:
         return ok
 
     def set_active(self) -> None:
-        want_hr = bool(self.cfg.get("broadcast_hr", False))
-        self.active = [m for m in ALL_METRICS if m in self.regions
-                       and (m != "heart_rate" or want_hr)]
+        # Heart rate is read and logged whenever Rouvy shows it; whether it's
+        # broadcast is decided separately by "broadcast_hr".
+        self.active = [m for m in ALL_METRICS if m in self.regions]
         self.last_raw: dict[str, str] = {}
         self.last_ms = 0.0
 
@@ -810,7 +810,7 @@ class ScreenReader:
                                    "w": t["w"] / scale, "h": t["h"] / scale})
             except Exception as e:
                 last_err = e
-        return layout_from_tokens(tokens, want_hr=bool(self.cfg.get("broadcast_hr", False)))
+        return layout_from_tokens(tokens, want_hr=True)   # HR is optional; logged if found
 
     async def autodetect(self) -> tuple[bool, list[str]]:
         self.last_detect = time.perf_counter()
@@ -1372,8 +1372,9 @@ class RideLog:
         cells = []
         for m in ALL_METRICS:
             raw = (reader.last_raw.get(m, "") or "").replace("\n", " ").strip()
+            broadcast = m in reader.active and (m != "heart_rate" or cfg.get("broadcast_hr"))
             cells += [raw, "" if vals.get(m) is None else vals[m],
-                      round(sent[m], 2) if m in reader.active else ""]
+                      round(sent[m], 2) if broadcast else ""]
         self.w.writerow([datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="milliseconds"),
                          round(now, 3), round(now - self.t0, 2), current_units(cfg),
                          round(reader.last_ms)] + cells + ["; ".join(notes)])
@@ -1549,7 +1550,7 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
     tkimg = ImageTk.PhotoImage(img)
     canvas.create_image(0, 0, image=tkimg, anchor="nw")
 
-    order = list(METRICS) + (list(OPTIONAL) if cfg.get("broadcast_hr") else [])
+    order = list(ALL_METRICS)   # heart rate is optional (S to skip); it's logged, and broadcast only if enabled
     colors = {"power": "#ff3b30", "cadence": "#34c759", "speed": "#0a84ff", "heart_rate": "#ff9f0a"}
     labels = {"power": "POWER", "cadence": "CADENCE", "speed": "SPEED", "heart_rate": "HEART RATE"}
     state = {"i": 0, "start": None, "rect": None, "boxes": {}}
