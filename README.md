@@ -43,78 +43,126 @@ bash mac-run.command          # ride: finds Rouvy's numbers automatically
 
 ## Contents
 1. [What you need](#what-you-need)
-2. [Install](#install)
-3. [Step 1: Test pairing with fake data](#step-1-test-pairing-with-fake-data)
-4. [Step 2: Finding the numbers (automatic)](#step-2-finding-the-numbers-automatic)
-5. [Step 3: Check the readings](#step-3-check-the-readings)
-6. [Step 4: Ride](#step-4-ride)
-7. [Speed units (mph / km/h)](#speed-units-mph--kmh)
-8. [Heart rate](#heart-rate)
-9. [ANT+ output (USB stick)](#ant-output-usb-stick)
-10. [Mac version](#mac-version)
-11. [Ride logs](#ride-logs)
-12. [Settings](#settings)
-13. [Troubleshooting (Windows)](#troubleshooting)
-14. [macOS troubleshooting](#macos-troubleshooting)
-15. [How it works](#how-it-works)
+2. [Commands at a glance](#commands-at-a-glance)
+3. [Install](#install)
+4. [Step 1: Test pairing with fake data](#step-1-test-pairing-with-fake-data)
+5. [Step 2: Finding the numbers (automatic)](#step-2-finding-the-numbers-automatic)
+6. [Step 3: Check the readings](#step-3-check-the-readings)
+7. [Step 4: Ride](#step-4-ride)
+8. [Speed units (mph / km/h)](#speed-units-mph--kmh)
+9. [Heart rate](#heart-rate)
+10. [ANT+ output (USB stick)](#ant-output-usb-stick)
+11. [Mac version](#mac-version)
+12. [Ride logs](#ride-logs)
+13. [Settings](#settings)
+14. [Troubleshooting (Windows)](#troubleshooting)
+15. [macOS troubleshooting](#macos-troubleshooting)
+16. [How it works](#how-it-works)
 
 ---
 
 ## What you need
-*This section and the steps below are for **Windows**. For macOS, see the
-[Mac version](#mac-version).*
 
-- **Windows 10 (version 1803 or later) or Windows 11**, running Rouvy
-- **Bluetooth that can act as a sensor** ("peripheral role"). Most built-in
-  Intel and Realtek Bluetooth from the last several years can. The app checks
-  on startup and tells you if yours can't; a USB Bluetooth 5.x adapter fixes it.
-- **Python 3.12** from [python.org](https://www.python.org/downloads/).
+**Both platforms**
+- Rouvy, with your trainer connected to it as usual
+- A head unit that pairs with Bluetooth or ANT+ power and speed sensors
+  (tested: Garmin Edge 1060)
+
+**Mac**
+- macOS 11 or later (Apple Silicon or Intel)
+- **Python 3.10 or newer from [python.org](https://www.python.org/downloads/macos/)**.
+  macOS's built-in Python 3.9 can't show the calibration screen.
+
+**Windows**
+- Windows 10 (version 1803 or later) or Windows 11
+- Python 3.12 or newer from [python.org](https://www.python.org/downloads/).
   During install, tick **"Add python.exe to PATH"**.
-- **A head unit** that pairs with Bluetooth or ANT+ power and speed sensors
-  (target: Garmin Edge 1050 / 1060)
-- **Optional: a USB ANT+ stick** for ANT+ output (Garmin, Wahoo, CYCPLUS and
-  most others work). Recommended for Garmin Edge units; see
+- **For Garmin Edge: a USB ANT+ stick** (Garmin, Wahoo, CYCPLUS and most
+  others work). Garmin Edge units don't list Bluetooth sensors from Windows
+  ([why](#windows-bluetooth-and-garmin-edge)); see
   [ANT+ output](#ant-output-usb-stick).
+- For Bluetooth output to other head units: Bluetooth that can act as a
+  sensor ("peripheral role"). The app checks and tells you if yours can't.
+
+## Commands at a glance
+
+| What | Mac (in Terminal) | Windows (double-click, or in a Command Prompt) |
+|---|---|---|
+| Set up (once) | `bash mac-setup.command` | `setup.bat` |
+| Pairing test with fake data | `bash mac-simulate.command` | `simulate.bat` (ANT+: `simulate.bat --output ant`) |
+| Ride | `bash mac-run.command` | `run.bat` (ANT+: `run.bat --output ant`) |
+| Check the readings | `bash mac-test-ocr.command` | `test-ocr.bat` |
+| Find the numbers again | `bash mac-autodetect.command` | `autodetect.bat` |
+| Mark the numbers by hand | `bash mac-calibrate.command` | `calibrate.bat` |
+| Check the ANT+ stick | | `ant-check.bat` |
+
+**Mac:** open **Terminal**, type `cd ` (with a space), drag the app folder
+into the window, and press Return; then type the commands. Double-clicking
+`.command` files is usually blocked by macOS for downloaded files.
+
+**Windows:** double-click the `.bat` file. For options like `--output ant`,
+open a Command Prompt in the folder (type `cmd` in File Explorer's address
+bar and press Enter) and type the command.
 
 ## Install
-1. On the GitHub page, click **Code → Download ZIP**, and unzip it somewhere
-   permanent, e.g. `C:\TrainerBridge`. (Or `git clone` it.)
-2. Double-click **`setup.bat`**. It creates a private Python environment in
-   the folder and installs what the app needs. Takes about a minute.
+1. On the GitHub page, click **Code → Download ZIP** and unzip it somewhere
+   permanent (Mac: e.g. your Documents folder; Windows: e.g.
+   `C:\TrainerBridge`). Or `git clone` it.
+2. Run setup:
+   - **Mac:** `bash mac-setup.command`
+   - **Windows:** double-click **`setup.bat`**
 
-If you skip this, the other `.bat` files run it for you the first time.
-You only do this once. To update later, download the new ZIP over the old
-folder (your `config.json` is kept) and run `setup.bat` again.
+   It creates a private Python environment inside the folder and installs
+   what the app needs (about a minute). If you skip it, the other commands
+   run it for you the first time.
+3. **Mac only: permissions.** macOS asks the first time; if it doesn't, set
+   them yourself:
+   - **Bluetooth** for Terminal: click Allow (or System Settings → Privacy &
+     Security → Bluetooth → turn on Terminal).
+   - **Screen Recording** for Terminal: System Settings → Privacy & Security
+     → Screen & System Audio Recording. If Terminal isn't listed, click
+     **+**, go to **Applications → Utilities**, and add **Terminal**. Turn it
+     on, then **quit Terminal completely (Cmd+Q) and reopen it**. Without
+     this, the app only sees your wallpaper.
+4. **Windows with an ANT+ stick:** install its driver once with Zadig; see
+   [ANT+ output](#ant-output-usb-stick).
+
+**Updating:** download the new ZIP and unzip it over the old folder. Your
+settings (`config.json`) and setup are kept, and new libraries install
+automatically the next time you run any command.
 
 ## Step 1: Test pairing with fake data
-Do this first, without Rouvy, to confirm your PC's Bluetooth and your head
-unit get along.
+Do this first, without Rouvy, to confirm your computer and your head unit
+get along.
 
-1. Double-click **`simulate.bat`**. It broadcasts made-up numbers:
-   about 200 W, 90 rpm, 20 mph, 130 bpm.
+1. Start the test:
+   - **Mac:** `bash mac-simulate.command`
+   - **Windows (ANT+ stick):** `simulate.bat --output ant`
+   - **Windows (Bluetooth, non-Garmin head units):** `simulate.bat`
+
+   It broadcasts made-up numbers: about 200 W, 90 rpm, 20 mph.
 2. On the Edge, **remove your trainer** from the sensor list
    (Menu → Sensors → the trainer → Remove). Otherwise the Edge keeps
    connecting to the trainer directly.
-3. On the Edge: **Menu → Sensors → Add Sensor → Search All.**
-   Sensors appear named after your PC's Bluetooth name:
-   - a **Power** sensor → add it
-   - a **Speed** sensor → add it
-   - a **Heart Rate** sensor → add it only if you want heart rate from the
-     bridge (see [Heart rate](#heart-rate))
-4. Open the Speed sensor's settings and set **Wheel Size → Manual → 2096 mm**.
-   (The bridge does its speed math with 2096 mm; if the Edge uses a
-   different size, your speed will be off by the same ratio.)
+3. On the Edge: **Menu → Sensors → Add Sensor → Search All**, and add:
+   - **Mac:** **TrainerBridge**. It shows as a power meter, and carries
+     power, cadence and speed in one sensor.
+   - **Windows:** the **Power** sensor and the **Speed** sensor (ANT+: listed
+     with sensor numbers; Bluetooth: named after your PC).
+4. **Windows only:** open the Speed sensor's settings and set **Wheel Size →
+   Manual → 2096 mm**. The app does its speed math with 2096 mm; a different
+   size makes speed off by the same ratio.
 5. Start an indoor ride on the Edge. Power should swing between about
-   160 and 240 W, cadence about 85–95 rpm, speed 20 mph, heart rate
-   about 120–140 bpm.
+   160 and 240 W, cadence about 85–95 rpm, speed about 20 mph.
 
-The window shows `Power: connected | Speed: connected` once the Edge is
-paired. Close the window to stop.
+The status line shows when the Edge is connected (Mac: `subs 1` or more;
+Windows Bluetooth: `Power: connected`). Press **Ctrl+C** (or close the
+window) to stop.
 
 ## Step 2: Finding the numbers (automatic)
-**There's normally nothing to do.** When you start `run.bat` (or
-`mac-run.command`) with a Rouvy ride on screen, the app reads the lower-left
-part of the screen and finds the numbers itself:
+**There's normally nothing to do.** When you start a ride command
+(`bash mac-run.command` or `run.bat`) with a Rouvy ride on screen, the app
+reads the lower-left part of the screen and finds the numbers itself:
 
 - **Power:** the biggest number, the one followed by `W`
 - **Speed:** the decimal number (confirmed by the `MI/H` or `KM/H` label)
@@ -124,16 +172,16 @@ It works at any Rouvy interface size. If the numbers move mid-ride (you
 resize Rouvy or change its interface size), the app notices after about 10
 seconds of no readings and finds them again.
 
-To re-detect on purpose, run **`autodetect.bat`** (Mac:
-`bash mac-autodetect.command`), switch to Rouvy within 5 seconds, and it
-prints what it found and reads each number once to confirm.
+To re-detect on purpose, run `bash mac-autodetect.command` (Windows:
+`autodetect.bat`), switch to Rouvy within 5 seconds, and it prints what it
+found and reads each number once to confirm.
 
 ### Manual calibration (fallback)
 If automatic detection can't find a number, mark the boxes by hand:
 
 1. Start a ride in Rouvy so the dashboard numbers are showing.
-2. Double-click **`calibrate.bat`** (Mac: `bash mac-calibrate.command`).
-   You have **5 seconds** to switch to Rouvy.
+2. Run `bash mac-calibrate.command` (Windows: `calibrate.bat`). You have
+   **5 seconds** to switch to Rouvy.
 3. The screen freezes on a screenshot. Drag a box around each number, in
    this order: **POWER → CADENCE → SPEED** (then **HEART RATE** if heart
    rate is turned on). The banner at the top tells you which is next.
@@ -161,36 +209,40 @@ are used until you run autodetect again.
 included the speedometer icon read `13.6` as `713.8`. Extra empty space
 around the number is fine.
 
-Your boxes are saved in `config.json`. Re-run calibrate if you change screen
-resolution, display scaling, which monitor Rouvy is on, or if a Rouvy update
-moves the dashboard.
-
 ## Step 3: Check the readings
 1. Start riding in Rouvy.
-2. Double-click **`test-ocr.bat`**. For 30 seconds it prints what it reads,
-   twice a second, without using Bluetooth:
+2. Run `bash mac-test-ocr.command` (Windows: `test-ocr.bat`), then **click
+   Rouvy so it's in front**: the app reads what's on screen, so the Terminal
+   or command window must not cover the numbers. For 30 seconds it prints
+   what it reads, twice a second, without broadcasting anything:
    ```
-   power=245.0  cadence=88.0  speed=21.4  heart_rate=142.0  units=mph (auto)    [raw: ...]  31 ms
+   power=245.0  cadence=88.0  speed=21.4  units=mph (auto)    [raw: ...]  31 ms
    ```
-3. Compare against Rouvy. If one is wrong, re-run calibrate with a better
-   box for that number.
+   Add `--seconds 60` for more time.
+3. Compare against Rouvy. If a number is wrong, run autodetect again, or
+   calibrate by hand.
 
 It also saves what it sees to the `debug` folder: `*_raw.png` is the screen
 crop, `*_ocr.png` is the cleaned-up image the text reader gets.
 
 ## Step 4: Ride
-1. Double-click **`run.bat`**.
-2. Turn on the Edge and start an indoor ride. It connects to the bridge
-   automatically, the same as any saved sensor.
-3. Ride in Rouvy as usual.
+1. Start a Rouvy ride.
+2. Run the ride command, then click Rouvy so it's in front:
+   - **Mac:** `bash mac-run.command` (also keeps the Mac awake while it runs)
+   - **Windows (ANT+ stick):** `run.bat --output ant`, or set
+     `"output": "ant"` in `config.json` once and just use `run.bat`
+   - **Windows (Bluetooth):** `run.bat`
+3. Turn on the Edge and start an indoor ride. It reconnects to the saved
+   sensors automatically.
+4. Ride in Rouvy as usual. Stop with **Ctrl+C** (or close the window).
 
-The window shows a live status line:
+The window shows a live status line, for example:
 ```
-P  245 W | C  88 rpm | S  21.4 mph (auto) | HR 142 | Power: connected | Speed: connected | HR: connected | OCR  31 ms
+P  245 W | C  88 rpm | S  21.4 mph (auto) | subs 1 | OCR  60 ms
 ```
 
 **Keep Rouvy visible.** The app reads pixels, so another window on top of
-Rouvy, a minimized Rouvy, a screensaver or a locked screen means no
+Rouvy, a minimized Rouvy, a screen saver or a locked screen means no
 readings. After 3 seconds without a good reading it sends zeros, so the Edge
 shows 0 instead of a frozen number.
 
@@ -277,48 +329,10 @@ sensor numbers stay the same between runs (saved in `config.json`), so
 the Edge reconnects automatically next time.
 
 ## Mac version
-On a Mac, the whole app runs on one machine: Rouvy, screen reading
-(Apple's built-in Vision text recognition) and the Bluetooth sensor.
-**Confirmed working on a Garmin Edge 1060:** power, cadence and speed.
-
-### What you need
-- macOS 11 or later (Apple Silicon or Intel)
-- **Python 3.10 or newer from [python.org](https://www.python.org/downloads/macos/)**.
-  Apple's built-in Python 3.9 has an outdated window toolkit that can't show
-  the calibration screen.
-- Rouvy for Mac
-
-### Setup (once)
-1. Download this repo on the Mac and unzip it.
-2. Open **Terminal**, type `cd ` (with a space), drag the unzipped folder
-   into the Terminal window, and press Return.
-3. Run: `bash mac-setup.command`
-
-### Permissions (asked the first time)
-- **Bluetooth** for Terminal: click Allow.
-- **Screen Recording** for Terminal: System Settings → Privacy & Security →
-  Screen & System Audio Recording. If Terminal isn't in the list, click
-  **+**, go to **Applications → Utilities**, and add **Terminal**. Turn it on,
-  then **quit Terminal completely (Cmd+Q) and reopen it**. Without this, the
-  app only sees your wallpaper.
-
-### Use
-| Step | Command |
-|---|---|
-| Pairing test (fake data) | `bash mac-simulate.command` |
-| Ride (finds the numbers itself) | `bash mac-run.command` |
-| Check the readings | `bash mac-test-ocr.command` |
-| Re-detect the numbers | `bash mac-autodetect.command` |
-| Mark the numbers by hand (fallback) | `bash mac-calibrate.command` |
-
-Number detection, calibration and the reading check work as described in
-[Step 2](#step-2-finding-the-numbers-automatic) and
-[Step 3](#step-3-check-the-readings). Speed units are detected
-automatically, the same as on Windows.
-
-On the Edge: remove the trainer from Sensors, **Add Sensor → Search All**,
-add **TrainerBridge** (it shows as a power meter). Rouvy must stay visible
-on screen while you ride.
+On a Mac, the whole app runs on one machine: Rouvy, screen reading (Apple's
+built-in Vision text recognition) and the Bluetooth sensor. **Confirmed
+working on a Garmin Edge 1060:** power, cadence and speed. Setup and use are
+covered in the steps above; this section has the Mac-specific details.
 
 ### Why one sensor
 The Edge picks only one sensor per Bluetooth device when searching (with
@@ -328,9 +342,9 @@ and speed** (wheel data inside the power sensor, plus the control point the
 Bluetooth spec requires for it). Pair your heart-rate strap to the Edge
 directly.
 
-Options for `mac-run.command` / `mac-simulate.command`:
-- `--all`: separate power, speed and heart-rate sensors (head units that
-  handle multiple sensors per device)
+Options for `mac-run.command` and `mac-simulate.command`:
+- `--all`: separate power, speed and heart-rate sensors (for head units
+  that handle multiple sensors per device)
 - `--only power|speed|hr`: one sensor, for testing
 
 ### Relay mode (Rouvy on Windows, Bluetooth from a Mac)
@@ -338,8 +352,8 @@ If Rouvy stays on a Windows PC, a Mac nearby can do just the Bluetooth part:
 1. On the Mac: `bash mac-relay.command`. It prints the Mac's IP address.
 2. On Windows: `run.bat --output relay --relay-host 192.168.x.x`
 
-Both must be on the same network (UDP port 47800). If no data arrives, allow
-Python through the Mac's firewall.
+Both must be on the same network (UDP port 47800). If no data arrives, see
+[macOS troubleshooting](#macos-troubleshooting).
 
 ## Ride logs
 Every ride writes a log to the `logs` folder, for comparing against the
