@@ -5,3 +5,4 @@ debug/
 config.json
 .venv-mac/
 .venv-mac-old-*/
+logs/

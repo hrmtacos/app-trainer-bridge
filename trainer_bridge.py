@@ -53,6 +53,8 @@ DEFAULT_CONFIG = {
     "ocr_hz": 4,
     "notify_hz": 4,
     "stale_seconds": 3.0,        # no good read for this long -> send zeros
+    "log_rides": True,           # CSV per ride in logs/ (for comparing with Rouvy/Garmin)
+    "log_keep_days": 30,
     "binarize": True,
     # Speed limits are in mph; they're converted automatically for km/h.
     "limits": {"power": [0, 2500], "cadence": [0, 220], "speed": [0, 80], "heart_rate": [30, 230]},
@@ -286,9 +288,16 @@ class MetricFilter:
     pending: float | None = None
     drop_seen: int = 0
 
-    def push(self, v: float | None, now: float) -> None:
-        if v is None or not (self.lo <= v <= self.hi):
-            return
+    def push(self, v: float | None, now: float) -> str:
+        """Returns "" if accepted/nothing to do, else why the reading was held back."""
+        r = self._push(v, now)
+        return r or ""
+
+    def _push(self, v: float | None, now: float) -> str | None:
+        if v is None:
+            return None
+        if not (self.lo <= v <= self.hi):
+            return f"out of range ({v:g})"
         if (self.drop_guard and self.value is not None and self.value >= 40
                 and v < 0.5 * self.value
                 and len(str(int(v))) < len(str(int(self.value)))):
@@ -300,11 +309,11 @@ class MetricFilter:
             else:
                 self.pending, self.drop_seen = v, 1
             if self.drop_seen < 3:
-                return
+                return f"held: lost digits? ({v:g} after {self.value:g})"
             self.pending, self.drop_seen = None, 0
             self.value = v
             self.last_good = now
-            return
+            return None
         self.drop_seen = 0
         if self.value is not None and abs(v - self.value) > self.max_jump:
             # Big jump: only accept if the next frame agrees (kills OCR glitches).
@@ -312,11 +321,12 @@ class MetricFilter:
                 self.pending = None
             else:
                 self.pending = v
-                return
+                return f"held: big jump ({v:g} after {self.value:g})"
         else:
             self.pending = None
         self.value = v
         self.last_good = now
+        return None
 
     def get(self, now: float, stale: float) -> float:
         if self.value is None or now - self.last_good > stale:
@@ -660,6 +670,7 @@ class ScreenReader:
             self.engine = engine
         self.sct = mss.mss()
         self.regions = cfg.get("regions") or {}
+        self.last_img: dict = {}
         self.last_ok = time.perf_counter()
         self.last_detect = 0.0
         self.set_active()
@@ -694,6 +705,9 @@ class ScreenReader:
         if ok:
             print("\n[layout] Rouvy's numbers moved; found them again.")
             self.last_ok = now
+            self.note = "re-detected layout"
+        else:
+            self.note = "no readings for 10 s; layout not found"
         return ok
 
     def set_active(self) -> None:
@@ -816,6 +830,7 @@ class ScreenReader:
         for m in self.active:
             try:
                 raw = self.grab(m)
+                self.last_img[m] = raw
                 if is_blank(raw):
                     # Nothing but flat color: no number to read (or a capture problem).
                     self.last_raw[m] = "<blank>"
@@ -1224,6 +1239,7 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
     print("Ctrl+C to stop.\n")
 
     filters = make_filters(cfg)
+    log = RideLog(cfg) if reader is not None else None
     period = 1.0 / max(1.0, float(cfg.get("ocr_hz", 4)))
     t_start = time.perf_counter()
     last_print = 0.0
@@ -1243,14 +1259,7 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
                     filters["speed"] = make_filters(cfg)["speed"]  # units changed
                 vals = await reader.read_all()
                 await reader.maybe_redetect(vals)
-                now = time.perf_counter()
-                for m in reader.active:
-                    filters[m].push(vals[m], now)
-                stale = float(cfg.get("stale_seconds", 3.0))
-                live.power = filters["power"].get(now, stale)
-                live.cadence = filters["cadence"].get(now, stale)
-                live.speed_native = filters["speed"].get(now, stale)
-                live.heart_rate = filters["heart_rate"].get(now, stale)
+                process_frame(reader, vals, filters, live, cfg, log)
                 extra = f"OCR {reader.last_ms:3.0f} ms"
             if relay is not None:
                 try:
@@ -1276,6 +1285,117 @@ async def cmd_run(cfg: dict, simulate: bool = False) -> None:
             ble.stop()
         if ant is not None:
             ant.stop()
+        if log is not None:
+            log.close()
+
+
+class RideLog:
+    """Per-ride CSV (4 rows/s) for comparing against Rouvy and Garmin files,
+    plus snapshots of readings that were rejected or couldn't be parsed."""
+
+    COLS = ["time_utc", "unix", "t", "units", "ocr_ms"] + [
+        f"{m}_{k}" for m in ALL_METRICS for k in ("raw", "read", "sent")] + ["note"]
+
+    def __init__(self, cfg: dict):
+        import csv
+        from datetime import datetime
+        self.enabled = bool(cfg.get("log_rides", True))
+        if not self.enabled:
+            return
+        logs = APP_DIR / "logs"
+        logs.mkdir(exist_ok=True)
+        self._prune(logs, int(cfg.get("log_keep_days", 30)))
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        self.path = logs / f"ride_{stamp}.csv"
+        self.snap_dir = logs / f"ride_{stamp}_snapshots"
+        self.snaps = 0
+        self.f = open(self.path, "w", newline="", encoding="utf-8")
+        self.w = csv.writer(self.f)
+        self.w.writerow(self.COLS)
+        self.t0 = time.time()
+        self.last_flush = 0.0
+        print(f"Logging this ride to {self.path}")
+
+    @staticmethod
+    def _prune(logs: Path, keep_days: int) -> None:
+        import shutil
+        cutoff = time.time() - keep_days * 86400
+        for p in logs.iterdir():
+            try:
+                if p.stat().st_mtime < cutoff:
+                    shutil.rmtree(p) if p.is_dir() else p.unlink()
+            except Exception:
+                pass
+
+    def row(self, reader: "ScreenReader", vals: dict, live: "Live", cfg: dict,
+            notes: list[str]) -> None:
+        if not self.enabled:
+            return
+        from datetime import datetime, timezone
+        now = time.time()
+        sent = {"power": live.power, "cadence": live.cadence,
+                "speed": live.speed_native, "heart_rate": live.heart_rate}
+        cells = []
+        for m in ALL_METRICS:
+            raw = (reader.last_raw.get(m, "") or "").replace("\n", " ").strip()
+            cells += [raw, "" if vals.get(m) is None else vals[m],
+                      round(sent[m], 2) if m in reader.active else ""]
+        self.w.writerow([datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="milliseconds"),
+                         round(now, 3), round(now - self.t0, 2), current_units(cfg),
+                         round(reader.last_ms)] + cells + ["; ".join(notes)])
+        if now - self.last_flush > 1.0:
+            self.f.flush()
+            self.last_flush = now
+
+    def snapshot(self, reader: "ScreenReader", metric: str, why: str) -> None:
+        if not self.enabled or self.snaps >= 100:
+            return
+        img = reader.last_img.get(metric)
+        if img is None:
+            return
+        try:
+            self.snap_dir.mkdir(exist_ok=True)
+            safe = re.sub(r"[^A-Za-z0-9]+", "-", why)[:40].strip("-")
+            img.save(self.snap_dir / f"{time.time() - self.t0:08.2f}s_{metric}_{safe}.png")
+            self.snaps += 1
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if self.enabled:
+            try:
+                self.f.close()
+            except Exception:
+                pass
+
+
+def process_frame(reader: "ScreenReader", vals: dict, filters: dict, live: "Live",
+                  cfg: dict, log: "RideLog | None") -> None:
+    """Filter one round of readings into `live`, and log it."""
+    now = time.perf_counter()
+    notes = []
+    note = getattr(reader, "note", "")
+    if note:
+        notes.append(note)
+        reader.note = ""
+    for m in reader.active:
+        why = filters[m].push(vals[m], now)
+        raw = reader.last_raw.get(m, "")
+        if why:
+            notes.append(f"{m} {why}")
+            if log:
+                log.snapshot(reader, m, why)
+        elif vals[m] is None and raw and raw != "<blank>":
+            notes.append(f"{m} unreadable")
+            if log:
+                log.snapshot(reader, m, "unreadable")
+    stale = float(cfg.get("stale_seconds", 3.0))
+    live.power = filters["power"].get(now, stale)
+    live.cadence = filters["cadence"].get(now, stale)
+    live.speed_native = filters["speed"].get(now, stale)
+    live.heart_rate = filters["heart_rate"].get(now, stale)
+    if log:
+        log.row(reader, vals, live, cfg, notes)
 
 
 async def screen_loop(cfg: dict, live: "Live", status: dict) -> None:
@@ -1284,6 +1404,8 @@ async def screen_loop(cfg: dict, live: "Live", status: dict) -> None:
     await reader.ensure_layout(wait=60)
     filters = make_filters(cfg)
     units = UnitsWatcher(cfg)
+    log = RideLog(cfg)
+    status["log"] = str(getattr(log, "path", ""))
     period = 1.0 / max(1.0, float(cfg.get("ocr_hz", 4)))
     stale = float(cfg.get("stale_seconds", 3.0))
     status["active"] = list(reader.active)
@@ -1293,13 +1415,7 @@ async def screen_loop(cfg: dict, live: "Live", status: dict) -> None:
             filters["speed"] = make_filters(cfg)["speed"]
         vals = await reader.read_all()
         await reader.maybe_redetect(vals)
-        now = time.perf_counter()
-        for m in reader.active:
-            filters[m].push(vals[m], now)
-        live.power = filters["power"].get(now, stale)
-        live.cadence = filters["cadence"].get(now, stale)
-        live.speed_native = filters["speed"].get(now, stale)
-        live.heart_rate = filters["heart_rate"].get(now, stale)
+        process_frame(reader, vals, filters, live, cfg, log)
         status["ocr_ms"] = reader.last_ms
         status["units"] = units_label(cfg)
         status["updated"] = time.time()

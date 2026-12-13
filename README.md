@@ -28,9 +28,10 @@ records Rouvy's own numbers, and never sees a controllable trainer.
 8. [Heart rate](#heart-rate)
 9. [ANT+ output (USB stick)](#ant-output-usb-stick)
 10. [Mac version](#mac-version)
-11. [Settings](#settings)
-12. [Troubleshooting](#troubleshooting)
-13. [How it works](#how-it-works)
+11. [Ride logs](#ride-logs)
+12. [Settings](#settings)
+13. [Troubleshooting](#troubleshooting)
+14. [How it works](#how-it-works)
 
 ---
 
@@ -312,6 +313,23 @@ If Rouvy stays on a Windows PC, a Mac nearby can do just the Bluetooth part:
 Both must be on the same network (UDP port 47800). If no data arrives, allow
 Python through the Mac's firewall.
 
+## Ride logs
+Every ride writes a log to the `logs` folder, for comparing against the
+Rouvy and Garmin files afterwards and for tracking down bugs:
+
+- **`ride_<date>_<time>.csv`**: four rows a second. For each number:
+  `_raw` (what the screen reader saw), `_read` (what the app understood) and
+  `_sent` (what went to the head unit). Times are UTC (`time_utc`, `unix`),
+  so they line up with Garmin and Rouvy files. The `note` column records
+  rejected misreads (`power held: lost digits? (2 after 142)`), unreadable
+  frames, and layout re-detection.
+- **`ride_<date>_<time>_snapshots/`**: the screen crop for each rejected or
+  unreadable reading (up to 100 per ride), named by seconds into the ride.
+
+Logs older than 30 days are deleted automatically. Turn logging off with
+`"log_rides": false`, or change `"log_keep_days"`. When reporting a problem,
+attach the CSV and the snapshots folder.
+
 ## Settings
 `config.json` is created on first run. Close the app before editing it.
 
@@ -327,6 +345,8 @@ Python through the Mac's firewall.
 | `ocr_hz` | `4` | Screen reads per second |
 | `notify_hz` | `4` | Bluetooth updates per second (ANT+ is always 4, Mac always 4) |
 | `stale_seconds` | `3.0` | Send zeros after this long without a good reading |
+| `log_rides` | `true` | Write a [ride log](#ride-logs) to `logs/` |
+| `log_keep_days` | `30` | Delete ride logs older than this |
 | `regions` | found automatically | Screen boxes for each number |
 | `monitor` | `1` | Which display Rouvy is on (1 = primary) |
 
