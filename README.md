@@ -55,7 +55,7 @@ bash mac-run.command          # ride: finds Rouvy's numbers automatically
 11. [Mac version](#mac-version)
 12. [Ride logs](#ride-logs)
 13. [Settings](#settings)
-14. [Troubleshooting (Windows)](#troubleshooting)
+14. [Troubleshooting](#troubleshooting)
 15. [macOS troubleshooting](#macos-troubleshooting)
 16. [How it works](#how-it-works)
 
@@ -261,7 +261,8 @@ detected. The label box is worked out from your speed box (right below
 it), so there's nothing extra to calibrate.
 
 **To force one unit** (if auto ever guesses wrong):
-- `calibrate.bat --units mph` or `calibrate.bat --units kmh` (saved), or
+- Mac: `bash mac-calibrate.command --units mph` (or `kmh`); Windows:
+  `calibrate.bat --units mph` (or `kmh`). The choice is saved. Or
 - set `"speed_units"` in `config.json` to `"mph"` or `"kmh"`.
 
 Use `--units auto` or `"speed_units": "auto"` to go back to automatic.
@@ -392,7 +393,8 @@ attach the CSV and the snapshots folder.
 | `regions` | found automatically | Screen boxes for each number |
 | `monitor` | `1` | Which display Rouvy is on (1 = primary) |
 
-**Modes** (also available as `run.bat --mode ...`):
+**Windows Bluetooth modes** (also available as `run.bat --mode ...`; the
+Mac has its own options, see [Mac version](#mac-version)):
 - `cps_csc` (default): a **Power** sensor (power + cadence) and a **Speed**
   sensor.
 - `cps_only`: just the Power sensor (no speed).
@@ -402,7 +404,7 @@ attach the CSV and the snapshots folder.
   the Edge sends are acknowledged and ignored, so it can't affect Rouvy.
 
 **Rouvy on a second monitor:** set `"monitor": 2` in `config.json`, then run
-`autodetect.bat`.
+`autodetect.bat` (Mac: `bash mac-autodetect.command`).
 
 ## Troubleshooting
 
@@ -456,9 +458,10 @@ The Edge's wheel size for the speed sensor isn't 2096 mm. Set it to
 **Manual, 2096**.
 
 **Speed units detected wrong**
-Look at `debug\units_raw.png` (made by `test-ocr.bat`). It should show the
-`MI/H` or `KM/H` label. If it doesn't, force the units with
-`calibrate.bat --units mph` (or `kmh`).
+Look at `debug/units_raw.png` (made by `test-ocr.bat` or
+`bash mac-test-ocr.command`). It should show the `MI/H` or `KM/H` label. If
+it doesn't, force the units with `calibrate.bat --units mph` (Mac:
+`bash mac-calibrate.command --units mph`), or `kmh`.
 
 **No heart rate on the Edge**
 Check that heart rate shows in Rouvy, that you drew a heart-rate box during
@@ -466,7 +469,8 @@ calibrate (the status line shows `HR --` if it can't read one), and that
 the bridge's Heart Rate sensor is added on the Edge.
 
 **A reading is wrong, jumps around, or shows 0**
-Run `test-ocr.bat` and look at the `debug\*_raw.png` crops. Usually the box
+Run `test-ocr.bat` (Mac: `bash mac-test-ocr.command`) and look at the
+`debug/*_raw.png` crops. Usually the box
 includes an icon or label, or Rouvy's layout changed. Re-run calibrate.
 Single-frame glitches (like a sudden 2,000 W) are filtered out automatically.
 
