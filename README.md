@@ -95,6 +95,7 @@ bash mac-run.command          # ride: finds Rouvy's numbers automatically
 | Find the numbers again | `bash mac-autodetect.command` | `autodetect.bat` |
 | Mark the numbers by hand | `bash mac-calibrate.command` | `calibrate.bat` |
 | Check the ANT+ stick | | `ant-check.bat` |
+| Uninstall | `bash mac-uninstall.command` | `uninstall.bat` |
 | List screens (for a TV or second display) | `bash mac-monitors.command` | `monitors.bat` |
 
 **Mac:** open **Terminal**, type `cd ` (with a space), drag the app folder
@@ -596,6 +597,22 @@ doesn't isolate Wi-Fi devices from each other (UDP port 47800).
      2096 mm wheel
    - **Heart Rate** (0x180D): heart rate, if calibrated
    - or, in `ftms` mode, **Fitness Machine Service** (0x1826) with all three
+
+## Uninstall
+Everything setup installs lives inside the app folder, in a private Python
+environment (`.venv` on Windows, `.venv-mac` on Mac). Nothing is installed
+into Windows, macOS or your system Python.
+
+- **Windows:** run `uninstall.bat`. **Mac:** `bash mac-uninstall.command`.
+  Both remove the environment and the debug folder, and ask before deleting
+  your settings and ride logs. Then delete the app folder if you like.
+- **Not removed automatically:**
+  - Python itself: uninstall it like any app if you don't need it.
+  - **ANT+ stick driver (Windows, if you used Zadig):** Device Manager →
+    find the ANT USB stick → right-click → Uninstall device → tick "Attempt
+    to remove the driver for this device" → unplug and replug the stick.
+  - **Mac permissions:** System Settings → Privacy & Security → Bluetooth
+    and Screen & System Audio Recording → turn off or remove Terminal.
 
 ## License
 GPL-3.0. See [LICENSE](LICENSE).
