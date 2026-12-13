@@ -356,6 +356,24 @@ If Rouvy stays on a Windows PC, a Mac nearby can do just the Bluetooth part:
 Both must be on the same network (UDP port 47800). If no data arrives, see
 [macOS troubleshooting](#macos-troubleshooting).
 
+## Experimental: Wahoo Direct Connect
+Wahoo trainers connected by Ethernet or Wi-Fi (Direct Connect) share their
+power and cadence data over the network. Reading power and cadence straight
+from the trainer would be exact, with no screen reading, leaving only
+Rouvy's speed to read off the screen.
+
+**Step one is a read-only test** to see whether the trainer accepts a second
+connection while Rouvy is connected:
+
+1. Start a Rouvy ride with the trainer on Direct Connect as usual.
+2. Run `dircon-check.bat` (Mac: `bash mac-dircon-check.command`). It finds
+   the trainer automatically; if it doesn't, add `--host 192.168.x.x` with
+   the trainer's IP address from your router.
+3. Pedal for 30 seconds and watch both the printed power/cadence **and
+   Rouvy**: does Rouvy stay connected the whole time?
+
+The test never writes anything to the trainer: it only subscribes to data.
+
 ## Ride logs
 Every ride writes a log to the `logs` folder, for comparing against the
 Rouvy and Garmin files afterwards and for tracking down bugs:

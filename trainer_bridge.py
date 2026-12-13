@@ -1701,6 +1701,9 @@ def main() -> None:
     a = sub.add_parser("autodetect", help="find Rouvy's numbers automatically (replaces calibrate)")
     a.add_argument("--delay", type=int, default=5, help="seconds to switch to Rouvy first")
     sub.add_parser("ocr-selftest", help="read a generated '245' image (no screen needed)")
+    dc = sub.add_parser("dircon-check", help="read-only test of the trainer's Wahoo Direct Connect")
+    dc.add_argument("--host", help="trainer IP (found automatically if omitted)")
+    dc.add_argument("--seconds", type=float, default=30)
     r = sub.add_parser("run", help="read Rouvy and broadcast")
     for p in (r, sub.choices["simulate"]):
         p.add_argument("--mode", choices=["cps_csc", "cps_only", "ftms"])
@@ -1724,6 +1727,9 @@ def main() -> None:
             cmd_calibrate(cfg, args.delay)
         elif args.cmd == "autodetect":
             asyncio.run(cmd_autodetect(cfg, args.delay))
+        elif args.cmd == "dircon-check":
+            import dircon
+            dircon.check(args.host, args.seconds)
         elif args.cmd == "ocr-selftest":
             from PIL import Image, ImageDraw, ImageFont
             img = Image.new("RGB", (240, 100), (30, 30, 50))

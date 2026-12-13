@@ -4,3 +4,4 @@ pyobjc-framework-Quartz>=9.0
 mss>=9.0
 Pillow>=10.0
 numpy>=1.24
+zeroconf>=0.130
