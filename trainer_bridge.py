@@ -917,10 +917,10 @@ class ScreenReader:
                     self.last_raw[m] = "<blank>"
                     out[m] = None
                     continue
-                img = preprocess(raw, self.cfg.get("binarize", True))
-                # Biggest text first: the live numbers are always larger than
-                # labels like AVG, Z1, BPM or RPM.
-                txt = await self.ocr(img, tallest_first=True)
+                txt, val = await self.read_variants(m, raw)
+                self.last_raw[m] = txt
+                out[m] = val
+                continue
             except Exception as e:  # keep going; a single bad frame is fine
                 txt = f"<err {e}>"
                 if not getattr(self, "_err_logged", False):
@@ -932,6 +932,49 @@ class ScreenReader:
             out[m] = parse_number(txt, m)
         self.last_ms = (time.perf_counter() - t0) * 1000
         return out
+
+    VARIANTS = ("clean", "gray", "raw", "small")
+
+    def make_variant(self, name: str, raw):
+        """Different versions of a crop. Text readers differ in what they like:
+        Apple Vision reads the cleaned black-on-white image best, while Windows'
+        reader can return nothing for big bold digits after that cleanup."""
+        from PIL import Image, ImageOps
+        if name == "clean":
+            return preprocess(raw, True)
+        if name == "gray":
+            return preprocess(raw, False)
+        if name == "raw":
+            return ImageOps.expand(raw.convert("RGB"), border=16, fill=(0, 0, 0))
+        if name == "small":            # text about 40 px tall instead of ~100
+            img = preprocess(raw, True)
+            k = 40.0 / max(1, raw.height)
+            if k < 1:
+                img = img.resize((max(1, int(img.width * k)), max(1, int(img.height * k))), Image.LANCZOS)
+            return img
+        raise ValueError(name)
+
+    async def read_variants(self, metric: str, raw) -> tuple[str, float | None]:
+        """Read with the version that last worked for this number; if it gives
+        nothing, try the others and remember whichever works."""
+        pref = getattr(self, "variant_pref", None)
+        if pref is None:
+            pref = self.variant_pref = {}
+        order = [pref.get(metric, self.cfg.get("ocr_variant", "clean"))]
+        order += [v for v in self.VARIANTS if v not in order]
+        first_txt = ""
+        for i, name in enumerate(order):
+            # Biggest text first: the live numbers are always larger than
+            # labels like AVG, Z1, BPM or RPM.
+            txt = await self.ocr(self.make_variant(name, raw), tallest_first=True)
+            if i == 0:
+                first_txt = txt
+            val = parse_number(txt, metric)
+            if val is not None:
+                if name != pref.get(metric):
+                    pref[metric] = name
+                return txt, val
+        return first_txt, None
 
     async def detect_units(self) -> str | None:
         """Read the MI/H or KM/H label under the speed number."""
@@ -950,7 +993,8 @@ class ScreenReader:
         for m in names:
             raw = self.grab(m)
             raw.save(DEBUG_DIR / f"{m}_raw.png")
-            preprocess(raw, self.cfg.get("binarize", True)).save(DEBUG_DIR / f"{m}_ocr.png")
+            name = getattr(self, "variant_pref", {}).get(m, "clean") if m != "units" else "clean"
+            self.make_variant(name, raw).save(DEBUG_DIR / f"{m}_ocr.png")
 
 
 # --------------------------------------------------------------------------
@@ -1561,7 +1605,8 @@ async def cmd_test_ocr(cfg: dict, seconds: float, delay: int = 5) -> None:
         vals = await reader.read_all()
         raw = "  ".join(f"{m}='{reader.last_raw[m].strip()}'" for m in reader.active)
         got = "  ".join(f"{m}={vals[m]}" for m in reader.active)
-        print(f"{got}  units={units_label(cfg)}    [raw: {raw}]  {reader.last_ms:.0f} ms")
+        used = ",".join(f"{m}:{getattr(reader, 'variant_pref', {}).get(m, '-')}" for m in reader.active)
+        print(f"{got}  units={units_label(cfg)}    [raw: {raw}]  [image: {used}]  {reader.last_ms:.0f} ms")
         await asyncio.sleep(0.5)
 
 
