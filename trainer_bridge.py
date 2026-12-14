@@ -143,14 +143,61 @@ def make_filters(cfg: dict) -> dict:
     return out
 
 
+def new_mss():
+    """mss.MSS in newer versions (mss.mss is deprecated), mss.mss in older ones."""
+    import mss
+    return getattr(mss, "MSS", None)() if hasattr(mss, "MSS") else mss.mss()
+
+
 def list_monitors() -> None:
     import mss
-    with mss.mss() as sct:
+    with new_mss() as sct:
         mons = sct.monitors[1:]
     print("Screens (use the number with --monitor):")
     for i, m in enumerate(mons, 1):
         tag = "  (main)" if m["left"] == 0 and m["top"] == 0 else ""
         print(f"  {i}: {m['width']} x {m['height']} at ({m['left']}, {m['top']}){tag}")
+
+
+def cmd_diag(cfg: dict, delay: int) -> None:
+    """Save exactly what the app captures, plus screen and scaling details."""
+    from PIL import Image
+    if delay > 0:
+        print(f"Switch to Rouvy now (ride screen with numbers showing). Capturing in {delay} s...")
+        for i in range(delay, 0, -1):
+            print(f"  {i}...", flush=True)
+            time.sleep(1)
+    DEBUG_DIR.mkdir(exist_ok=True)
+    lines = [f"platform: {sys.platform}"]
+    if sys.platform == "win32":
+        import ctypes
+        try:
+            lines.append(f"process DPI awareness: {ctypes.windll.user32.GetAwarenessFromDpiAwarenessContext(ctypes.windll.user32.GetThreadDpiAwarenessContext())}")
+        except Exception as e:
+            lines.append(f"process DPI awareness: ? ({e})")
+        try:
+            lines.append(f"system DPI: {ctypes.windll.user32.GetDpiForSystem()} (96 = 100%, 144 = 150%, 192 = 200%)")
+        except Exception:
+            pass
+        try:
+            u = ctypes.windll.user32
+            lines.append(f"screen size Windows reports: {u.GetSystemMetrics(0)} x {u.GetSystemMetrics(1)}")
+        except Exception:
+            pass
+    with new_mss() as sct:
+        for i, m in enumerate(sct.monitors):
+            lines.append(f"mss monitor {i}: {m}")
+        idx = min(int(cfg.get("monitor", 1)), len(sct.monitors) - 1)
+        mon = sct.monitors[idx]
+        shot = sct.grab(mon)
+        img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+    lines.append(f"captured monitor {idx}: image {img.width} x {img.height}")
+    lines.append(f"saved boxes: {cfg.get('regions')}")
+    path = DEBUG_DIR / "screen.jpg"
+    img.save(path, quality=85)
+    (DEBUG_DIR / "diag.txt").write_text("\n".join(lines))
+    print("\n".join(lines))
+    print(f"\nSaved {path} and {DEBUG_DIR / 'diag.txt'}. Please send both.")
 
 
 def apply_monitor(cfg: dict, n: int | None) -> None:
@@ -159,7 +206,7 @@ def apply_monitor(cfg: dict, n: int | None) -> None:
     if not n:
         return
     import mss
-    with mss.mss() as sct:
+    with new_mss() as sct:
         count = len(sct.monitors) - 1
     if not 1 <= n <= count:
         raise RuntimeError(f"There's no screen {n}; this computer has {count}. "
@@ -702,7 +749,7 @@ class ScreenReader:
                     "Windows OCR is not available. Install an English language pack "
                     "(Settings > Time & language > Language) and try again.")
             self.engine = engine
-        self.sct = mss.mss()
+        self.sct = new_mss()
         self.regions = cfg.get("regions") or {}
         self.last_img: dict = {}
         self.last_ok = time.perf_counter()
@@ -1534,7 +1581,7 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
             print(f"  {i}...", flush=True)
             time.sleep(1)
 
-    with mss.mss() as sct:
+    with new_mss() as sct:
         mon_idx = int(cfg.get("monitor", 1))
         if mon_idx >= len(sct.monitors):
             mon_idx = 1
@@ -1554,7 +1601,19 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
         root.overrideredirect(True)
         root.geometry(f"{mon['width']}x{mon['height']}+{mon['left']}+{mon['top']}")
     root.attributes("-topmost", True)
-    canvas = tk.Canvas(root, width=mon["width"], height=mon["height"],
+    # If Windows display scaling makes this window a different size (in its own
+    # coordinates) than the capture, show the screenshot at the window's size and
+    # convert the boxes back to capture coordinates when saving.
+    root.update_idletasks()
+    win_w = root.winfo_width() if root.winfo_width() > 1 else mon["width"]
+    win_h = root.winfo_height() if root.winfo_height() > 1 else mon["height"]
+    kx, ky = mon["width"] / win_w, mon["height"] / win_h
+    if abs(kx - 1) > 0.02 or abs(ky - 1) > 0.02:
+        print(f"Display scaling detected (x{kx:.2f}); converting box coordinates.")
+        img = img.resize((win_w, win_h), Image.LANCZOS)
+    else:
+        kx = ky = 1.0
+    canvas = tk.Canvas(root, width=img.width, height=img.height,
                        highlightthickness=0, cursor="crosshair")
     canvas.pack()
     tkimg = ImageTk.PhotoImage(img)
@@ -1651,8 +1710,8 @@ def cmd_calibrate(cfg: dict, delay: int) -> None:
 
     regions = {}
     for m, ((l, t, r, b), _, _) in state["boxes"].items():
-        regions[m] = {"left": int(mon["left"] + l), "top": int(mon["top"] + t),
-                      "width": int(r - l), "height": int(b - t)}
+        regions[m] = {"left": int(mon["left"] + l * kx), "top": int(mon["top"] + t * ky),
+                      "width": int((r - l) * kx), "height": int((b - t) * ky)}
     cfg["regions"] = regions
     cfg["monitor"] = mon_idx
     save_config(cfg)
@@ -1746,6 +1805,8 @@ def main() -> None:
     sub.add_parser("simulate", help="broadcast fake data to test pairing")
     sub.add_parser("ant-check", help="check that the ANT+ stick is usable")
     sub.add_parser("monitors", help="list screens and their numbers")
+    dg = sub.add_parser("diag", help="save what the app captures + screen/scaling info")
+    dg.add_argument("--delay", type=int, default=5)
     a = sub.add_parser("autodetect", help="find Rouvy's numbers automatically (replaces calibrate)")
     a.add_argument("--delay", type=int, default=5, help="seconds to switch to Rouvy first")
     a.add_argument("--monitor", type=int, help="screen number Rouvy is on (saved)")
@@ -1777,6 +1838,8 @@ def main() -> None:
             apply_monitor(cfg, getattr(args, "monitor", None))
         if args.cmd == "monitors":
             list_monitors()
+        elif args.cmd == "diag":
+            cmd_diag(cfg, args.delay)
         elif args.cmd == "calibrate":
             if args.monitor:
                 cfg["monitor"] = args.monitor
