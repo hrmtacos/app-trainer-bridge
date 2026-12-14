@@ -1488,18 +1488,28 @@ class UnitsWatcher:
         return False
 
 
-async def cmd_test_ocr(cfg: dict, seconds: float) -> None:
+async def cmd_test_ocr(cfg: dict, seconds: float, delay: int = 5) -> None:
+    if delay > 0:
+        print(f"Switch to Rouvy now and keep it in front. Starting in {delay} s...")
+        for i in range(delay, 0, -1):
+            print(f"  {i}...", flush=True)
+            await asyncio.sleep(1)
     reader = ScreenReader(cfg)
     for n in await reader.ensure_layout(wait=10):
         print(f"Layout: {n}")
-    reader.save_debug()
+    for m, r in reader.regions.items():
+        print(f"  {m:10s} box: left {r['left']}, top {r['top']}, {r['width']} x {r['height']}")
     units = UnitsWatcher(cfg, every=2.0)
-    print(f"Saved crops to {DEBUG_DIR} (*_raw.png = what it sees, *_ocr.png = what OCR gets)")
+    print(f"Saving crops to {DEBUG_DIR} every 5 s (*_raw.png = what it sees, *_ocr.png = what OCR gets)")
     if "heart_rate" not in reader.active:
         print("Heart rate: not calibrated (optional).")
     print()
     end = time.perf_counter() + seconds
+    next_save = 0.0
     while time.perf_counter() < end:
+        if time.perf_counter() >= next_save:
+            reader.save_debug()          # refreshed during the test, not just at start
+            next_save = time.perf_counter() + 5.0
         await units.maybe_check(reader)
         vals = await reader.read_all()
         raw = "  ".join(f"{m}='{reader.last_raw[m].strip()}'" for m in reader.active)
@@ -1730,6 +1740,7 @@ def main() -> None:
     c.add_argument("--units", choices=["auto", "mph", "kmh"], help="speed units (saved; default auto)")
     t = sub.add_parser("test-ocr", help="print readings without Bluetooth")
     t.add_argument("--seconds", type=float, default=30)
+    t.add_argument("--delay", type=int, default=5, help="seconds to switch to Rouvy first")
     t.add_argument("--units", choices=["auto", "mph", "kmh"])
     t.add_argument("--monitor", type=int, help="screen number Rouvy is on (saved)")
     sub.add_parser("simulate", help="broadcast fake data to test pairing")
@@ -1805,7 +1816,7 @@ def main() -> None:
             desc, problem = find_stick()
             print(f"ANT+ stick ready: {desc}" if desc else f"ANT+ stick problem: {problem}")
         elif args.cmd == "test-ocr":
-            asyncio.run(cmd_test_ocr(cfg, args.seconds))
+            asyncio.run(cmd_test_ocr(cfg, args.seconds, args.delay))
         elif args.cmd in ("simulate", "run"):
             if getattr(args, "mode", None):
                 cfg["mode"] = args.mode
