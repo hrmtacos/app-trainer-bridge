@@ -337,7 +337,8 @@ def main():
     ap.add_argument("--monitor", type=int, help="screen number Rouvy is on, e.g. your TV (saved). "
                     "See: bash mac-monitors.command")
     ap.add_argument("--ftms", action="store_true",
-                    help="one smart-trainer sensor with power, cadence and speed (plus HR unless --no-hr)")
+                    help="one smart-trainer sensor with power, cadence and speed (plus HR unless --no-hr). "
+                    "Garmin Edge does not list it from a Mac; use the default sensor")
     args = ap.parse_args()
     tb.ensure_requirements()
     if args.ftms:

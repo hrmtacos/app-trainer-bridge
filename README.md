@@ -354,6 +354,12 @@ Options for `mac-run.command` and `mac-simulate.command`:
 - `--all`: separate power, speed and heart-rate sensors (for head units
   that handle multiple sensors per device)
 - `--only power|speed|hr`: one sensor, for testing
+- `--ftms`: one smart-trainer (Fitness Machine) sensor, plus heart rate
+  unless `--no-hr`. **The Garmin Edge doesn't list it from a Mac:** it
+  shows only the heart-rate sensor, or nothing with `--no-hr`. The Edge
+  appears to need trainer details inside the Bluetooth advertisement, and
+  macOS doesn't let apps add them. Use the default sensor instead. Kept for
+  testing with other apps and head units.
 
 ### Relay mode (Rouvy on Windows, Bluetooth from a Mac)
 If Rouvy stays on a Windows PC, a Mac nearby can do just the Bluetooth part:
