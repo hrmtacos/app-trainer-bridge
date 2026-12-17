@@ -148,7 +148,9 @@ get along.
    connecting to the trainer directly.
 3. On the Edge: **Menu → Sensors → Add Sensor → Search All**, and add:
    - **Mac:** **TrainerBridge**. It shows as a power meter, and carries
-     power, cadence and speed in one sensor.
+     power, cadence and speed in one sensor. Don't look for it as a smart
+     trainer: the Edge doesn't list trainer (FTMS) sensors from a Mac, and
+     you don't need one to get speed.
    - **Windows:** the **Power** sensor and the **Speed** sensor (ANT+: listed
      with sensor numbers; Bluetooth: named after your PC).
 4. **Windows only:** open the Speed sensor's settings and set **Wheel Size →
@@ -558,8 +560,15 @@ then quit and reopen Terminal.
 **The Edge finds only one sensor (often heart rate), or no power/speed**
 The Edge uses only one sensor per Bluetooth device. The Mac version sends a
 single **power meter that also carries cadence and speed**, which is what
-you want. If you're running with `--all`, drop it. Pair your heart-rate
-strap to the Edge directly.
+you want. If you're running with `--all` or `--ftms`, drop it. Pair your
+heart-rate strap to the Edge directly.
+
+**The Edge doesn't show a smart trainer (FTMS) sensor**
+Expected on a Mac: the Edge doesn't list the smart-trainer sensor that
+`--ftms` sends, so you'll see only heart rate (or nothing with `--no-hr`).
+Use the default instead. It's a **power sensor with cadence and speed
+built in**, so the Edge gets speed without a trainer or a separate speed
+sensor. Pair it as a power sensor, not as a trainer.
 
 **The Edge sees the speed sensor but fails to connect**
 Fixed in current versions (the speed sensor was missing a required control
