@@ -2,8 +2,7 @@
 # Trainer Bridge - Mac setup
 cd "$(dirname "$0")"
 
-# Prefer a python.org / Homebrew Python 3.10+ (Apple's built-in 3.9 has an old,
-# broken Tk that can't show the calibration screen).
+# Needs Python 3.10+ (python.org or Homebrew; Apple's built-in one is 3.9).
 PY=""
 for c in python3.14 python3.13 python3.12 python3.11 python3.10 \
          /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
@@ -30,15 +29,13 @@ fi
 [ -x .venv-mac/bin/python ] || "$PY" -m venv .venv-mac || { echo "Could not create the virtual environment."; exit 1; }
 
 ./.venv-mac/bin/python -m pip install --upgrade pip -q
-./.venv-mac/bin/python -m pip install -r requirements-mac.txt || { echo "Install failed. Scroll up for the error."; exit 1; }
+./.venv-mac/bin/python -m pip install -r requirements.txt || { echo "Install failed. Scroll up for the error."; exit 1; }
 ./.venv-mac/bin/python -c "import CoreBluetooth, Vision, Quartz, mss, PIL, numpy" || { echo "Installed but failed to load."; exit 1; }
-./.venv-mac/bin/python -c "import tkinter; r=tkinter.Tk(); r.destroy()" 2>/dev/null \
-  || echo "Warning: the calibration window (tkinter) didn't open. Install Python from python.org."
 
 ./.venv-mac/bin/python - <<'PYEOF'
 import hashlib, sys, pathlib
-req = pathlib.Path("requirements-mac.txt")
+req = pathlib.Path("requirements.txt")
 (pathlib.Path(sys.prefix) / "trainer_bridge_requirements.sha256").write_text(hashlib.sha256(req.read_bytes()).hexdigest())
 PYEOF
 echo
-echo "Setup complete. Next: bash mac-simulate.command (pairing test) or bash mac-calibrate.command"
+echo "Setup complete. Next: bash mac-simulate.command (pairing test), then bash mac-check.command"

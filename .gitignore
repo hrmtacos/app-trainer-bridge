@@ -1,8 +1,7 @@
-.venv/
 __pycache__/
 *.pyc
-debug/
-config.json
 .venv-mac/
 .venv-mac-old-*/
+config.json
+debug/
 logs/
